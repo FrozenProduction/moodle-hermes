@@ -1,0 +1,16 @@
+# Exact pins. Every line is == so a build on Windows installs what the tests ran against here.
+#
+# The engine needs only playwright. platformdirs decides the config/data/log locations.
+# psutil reads the process table on Windows and Linux alike: it is what lets a cancel kill the
+# browser it launched (and only that one) on both OSes.
+# pywebview is the desktop shell; pythonnet is its Windows (Edge WebView2) backend binding.
+# Nothing else: no browser download, no CDN, no HTTP server.
+playwright==1.65.2
+platformdirs==4.14.8
+psutil==7.2.2
+pywebview==6.2.1
+pythonnet==3.2.1
+
+# Build-time and test-only, still pinned: build-windows.ps1 installs this file.
+pyinstaller==6.16.0
+pytest==9.2.0

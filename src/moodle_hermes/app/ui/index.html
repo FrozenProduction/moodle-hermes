@@ -1,0 +1,567 @@
+<!DOCTYPE html>
+<html lang="pt-PT">
+<head>
+<meta charset="utf-8">
+<!-- §3E-5. Strict CSP, no nonce, no CDN, no inline script or style anywhere in this file.
+     `connect-src 'none'` is safe: the bridge is window.chrome.webview.postMessage, which is
+     not a network request. `img-src 'self' data:` covers the icons and the logo mask.
+     Verified on the real WebView2 host (4/4 checks). -->
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Moodle Hermes</title>
+<link rel="stylesheet" href="app.css">
+<link rel="icon" href="icons/logo.svg" type="image/svg+xml">
+</head>
+<body>
+<!--
+  THE STRUCTURE, AND WHY IT IS STATIC
+    Every element the window can ever need exists here, once. app.js only flips `hidden`, sets
+    `textContent`, and toggles a `data-` attribute. Nothing builds markup from data, so a course
+    named `<img onerror=...>` is just a string in a text node. That is the §3E-5 rule and the
+    reason this file has no template literals in it.
+-->
+<div class="app">
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand__mark" aria-hidden="true"></span>
+      <span class="brand__name" data-str="app.title">Moodle Hermes</span>
+    </div>
+    <div class="topbar__spacer"></div>
+    <!-- The two quiet topbar controls are one group with their own 8 px gap, so the toggle reads as
+         part of «Definições» rather than as a second, unrelated button. -->
+    <div class="topbar__actions">
+      <!-- Light/dark. The label and the icon are both written by applyTheme(): the button names the
+           theme it will switch TO, so it never lies about its own state. Its glyph is a MOON while
+           the window is light and a SUN while it is dark. -->
+      <button class="btn btn--quiet btn--icon" id="btn-theme" type="button"
+              aria-label="Mudar para modo escuro" title="Mudar para modo escuro">
+        <span class="i" id="btn-theme-icon" data-icon="moon" aria-hidden="true"></span>
+      </button>
+      <button class="btn btn--quiet" id="btn-settings" type="button" data-str-title="app.settings">
+        <span class="i" data-icon="sliders" aria-hidden="true"></span>
+        <span data-str="app.settings">Definições</span>
+      </button>
+    </div>
+  </header>
+
+  <nav aria-label="Passos">
+    <ol class="steps" id="steps">
+      <li>
+        <button class="step" id="step-1" type="button" data-step="1" aria-current="step">
+          <span class="step__n" aria-hidden="true">1</span>
+          <span data-str="steps.one">Destino e sessão</span>
+        </button>
+      </li>
+      <li class="step__sep" aria-hidden="true"></li>
+      <li>
+        <button class="step" id="step-2" type="button" data-step="2">
+          <span class="step__n" aria-hidden="true">2</span>
+          <span data-str="steps.two">UCs</span>
+        </button>
+      </li>
+      <li class="step__sep" aria-hidden="true"></li>
+      <li>
+        <button class="step" id="step-3" type="button" data-step="3">
+          <span class="step__n" aria-hidden="true">3</span>
+          <span data-str="steps.three">Pré-visualizar e sincronizar</span>
+        </button>
+      </li>
+    </ol>
+  </nav>
+
+  <main class="body" id="main" tabindex="-1">
+
+    <!-- global notices -->
+    <div class="notice notice--warn" id="notice-config" hidden role="status">
+      <span class="i notice__icon" data-icon="alert" aria-hidden="true"></span>
+      <span class="grow">
+        <b data-str="states.config_bad.heading">A configuração estava inválida</b>
+        <span id="notice-config-text" class="selectable"></span>
+      </span>
+    </div>
+
+    <!-- ============================================================ FIRST RUN -->
+    <section class="centred" id="view-first-run" hidden aria-labelledby="fr-title">
+      <div class="state">
+        <span class="i state__mark" data-icon="inbox" aria-hidden="true"></span>
+        <h1 class="state__title" id="fr-title" data-str="states.first_run.heading">Bem-vindo</h1>
+        <p class="state__body" data-str="states.first_run.body"></p>
+
+        <div class="field">
+          <span class="field__label" data-str="states.first_run.folder">Pasta do uni</span>
+          <div class="field__row">
+            <span class="path path--empty" id="fr-path" data-str="destination.noFolder"></span>
+            <button class="btn" id="fr-pick" type="button">
+              <span class="i btn__icon" data-icon="folder" aria-hidden="true"></span>
+              <span data-str="states.first_run.choose">Escolher pasta…</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="field">
+          <span class="field__label" data-str="states.first_run.browser">Browser</span>
+          <div class="field__row">
+            <p class="small grow" id="fr-browser"></p>
+            <button class="btn btn--quiet" id="fr-browser-change" type="button"
+                    data-str="states.first_run.changeBrowser">Alterar</button>
+          </div>
+          <p class="small muted" data-str="states.first_run.browserHint"></p>
+        </div>
+
+        <div class="field">
+          <span class="field__label" data-str="states.first_run.year">Ano letivo</span>
+          <div class="field__row">
+            <select class="select" id="fr-year">
+              <option value="auto" data-str="states.first_run.yearAuto">Automático</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="state__actions">
+          <button class="btn btn--primary btn--lg" id="fr-start" type="button"
+                  data-str="states.first_run.start">Começar</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ NO BROWSER -->
+    <section class="centred" id="view-no-browser" hidden aria-labelledby="nb-title">
+      <div class="state state--error">
+        <span class="i state__mark" data-icon="alert" aria-hidden="true"></span>
+        <h1 class="state__title" id="nb-title" data-str="states.no_browser.heading"></h1>
+        <p class="state__body" data-str="states.no_browser.body"></p>
+        <ul class="state__list" id="nb-tried"></ul>
+        <div class="state__actions">
+          <button class="btn btn--primary" id="nb-recheck" type="button"
+                  data-str="states.no_browser.recheck">Verificar outra vez</button>
+          <button class="btn" id="nb-settings" type="button" data-str="app.settings"></button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ UNI MISSING -->
+    <section class="centred" id="view-uni-missing" hidden aria-labelledby="um-title">
+      <div class="state state--error">
+        <span class="i state__mark" data-icon="folder" aria-hidden="true"></span>
+        <h1 class="state__title" id="um-title" data-str="states.uni_missing.heading"></h1>
+        <p class="state__body" data-str="states.uni_missing.body"></p>
+        <span class="path" id="um-path"></span>
+        <div class="state__actions">
+          <button class="btn btn--primary" id="um-pick" type="button"
+                  data-str="states.uni_missing.pick">Escolher pasta…</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ OFFLINE -->
+    <section class="centred" id="view-offline" hidden aria-labelledby="off-title">
+      <div class="state state--offline">
+        <span class="i state__mark" data-icon="wifi-off" aria-hidden="true"></span>
+        <h1 class="state__title" id="off-title" data-str="states.offline.heading"></h1>
+        <p class="state__body" data-str="states.offline.body"></p>
+        <div class="state__actions">
+          <button class="btn btn--primary" id="off-retry" type="button"
+                  data-str="states.offline.retry">Tentar de novo</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ SESSION EXPIRED -->
+    <section class="centred" id="view-session-expired" hidden aria-labelledby="se-title">
+      <div class="state">
+        <span class="i state__mark" data-icon="clock" aria-hidden="true"></span>
+        <h1 class="state__title" id="se-title" data-str="states.session_expired.heading"></h1>
+        <p class="state__body" data-str="states.session_expired.body"></p>
+        <div class="state__actions">
+          <button class="btn btn--primary" id="se-signin" type="button"
+                  data-str="states.session_expired.signIn">Entrar</button>
+          <!-- Always a way back: this card used to be a dead end, and the only exits were the
+               stepper (which the card hides) and the settings panel. -->
+          <button class="btn" id="se-back" type="button"
+                  data-str="states.session_expired.back">Voltar</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ LAYOUT CHANGED -->
+    <section class="centred" id="view-layout-changed" hidden aria-labelledby="lc-title">
+      <div class="state state--error">
+        <span class="i state__mark" data-icon="alert" aria-hidden="true"></span>
+        <h1 class="state__title" id="lc-title" data-str="states.layout_changed.heading"></h1>
+        <p class="state__body" id="lc-body"></p>
+        <div class="state__actions">
+          <button class="btn btn--primary" id="lc-logs" type="button"
+                  data-str="states.layout_changed.openLogs">Ver o registo</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ STEP 1 -->
+    <section id="view-step-1" hidden aria-labelledby="d-title">
+      <div class="card">
+        <div class="card__head">
+          <h2 class="card__title" id="d-title" data-str="destination.heading">Onde guardar</h2>
+          <span class="card__spacer"></span>
+        </div>
+
+        <div class="stack stack--loose">
+          <div class="field">
+            <label class="field__label" for="d-profile" data-str="destination.profile">Perfil</label>
+            <div class="field__row">
+              <select class="select grow" id="d-profile"></select>
+              <button class="btn" id="d-pick" type="button">
+                <span class="i btn__icon" data-icon="folder" aria-hidden="true"></span>
+                <span data-str="destination.change">Mudar…</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="field">
+            <span class="field__label" data-str="destination.folder">Pasta</span>
+            <span class="path" id="d-path"></span>
+          </div>
+
+          <div class="field">
+            <span class="field__label" data-str="destination.session">Sessão</span>
+            <div class="row row--wrap">
+              <span class="badge badge--unknown" id="d-badge">
+                <span class="badge__dot" aria-hidden="true"></span>
+                <span id="d-badge-text"></span>
+              </span>
+              <span class="small muted grow" id="d-session-hint"></span>
+              <button class="btn" id="d-signin" type="button">
+                <span class="i btn__icon" data-icon="log-in" aria-hidden="true"></span>
+                <span data-str="destination.signIn">Entrar</span>
+              </button>
+              <button class="btn" id="d-signout" type="button">
+                <span class="i btn__icon" data-icon="log-out" aria-hidden="true"></span>
+                <span data-str="destination.signOut">Terminar sessão</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="field">
+            <span class="field__label" data-str="destination.browser">Browser</span>
+            <div class="field__row">
+              <p class="small grow" id="d-browser"></p>
+              <button class="btn btn--quiet" id="d-browser-change" type="button"
+                      data-str="destination.changeBrowser">Alterar</button>
+            </div>
+          </div>
+
+          <div class="notice" id="d-legacy" hidden>
+            <span class="i notice__icon" data-icon="info" aria-hidden="true"></span>
+            <span class="grow stack stack--tight">
+              <b data-str="destination.legacyTitle"></b>
+              <span class="selectable" id="d-legacy-text"></span>
+              <span class="path path--inline" id="d-legacy-path"></span>
+            </span>
+            <button class="btn" id="d-legacy-open" type="button"
+                    data-str="destination.legacyAction"></button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ STEP 2 -->
+    <section id="view-step-2" hidden aria-labelledby="c-title">
+      <div class="card">
+        <div class="card__head">
+          <h2 class="card__title" id="c-title" data-str="courses.heading">UCs</h2>
+          <span class="card__hint" data-str="courses.hint"></span>
+          <span class="card__spacer"></span>
+          <button class="btn btn--quiet" id="c-refresh" type="button">
+            <span class="i btn__icon" data-icon="refresh" aria-hidden="true"></span>
+            <span data-str="courses.refresh">Atualizar a lista</span>
+          </button>
+        </div>
+
+        <div class="stack">
+          <div class="chips" id="c-chips" role="group" aria-labelledby="c-title"></div>
+          <p class="small muted" id="c-empty" data-str="courses.none" hidden></p>
+
+          <div class="row row--wrap">
+            <button class="btn btn--quiet" id="c-all" type="button"
+                    data-str="courses.selectAll">Selecionar tudo</button>
+            <button class="btn btn--quiet" id="c-none" type="button"
+                    data-str="courses.selectNone">Nenhum</button>
+            <span class="grow"></span>
+            <span class="small muted" id="c-count"></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ STEP 3 -->
+    <section id="view-step-3" hidden aria-labelledby="p-title">
+      <div class="stack stack--loose">
+
+        <div class="card" id="p-preview-card">
+          <div class="card__head">
+            <h2 class="card__title" id="p-title" data-str="preview.heading">O que vai acontecer</h2>
+            <span class="card__hint" id="p-hint" data-str="preview.hint"></span>
+            <span class="card__spacer"></span>
+            <!-- TWO actions, and their order is the point (28/11/2026).
+                 Sincronizar is primary and works immediately: one pass, no preview required. A
+                 preview first is optional, for whoever wants a dry run - so it is the quiet button,
+                 and once its results exist the primary one becomes "Sincronizar N itens" and takes
+                 the targeted path. It used to be preview-only until a preview had run, so fetching
+                 one new deck meant two full crawls. -->
+            <button class="btn btn--primary" id="p-run" type="button">
+              <span class="i btn__icon" data-icon="download" aria-hidden="true"></span>
+              <span data-str="preview.sync">Sincronizar</span>
+            </button>
+            <button class="btn btn--quiet" id="p-preview" type="button">
+              <span class="i btn__icon" data-icon="file-text" aria-hidden="true"></span>
+              <span data-str="preview.run">Pré-visualizar</span>
+            </button>
+            <!-- Re-runs the preview once results exist. Hidden until there is something to redraw. -->
+            <button class="btn btn--quiet" id="p-refresh" type="button" hidden>
+              <span class="i btn__icon" data-icon="refresh" aria-hidden="true"></span>
+              <span data-str="preview.refresh">Atualizar</span>
+            </button>
+          </div>
+
+          <div class="stack">
+            <p class="counts" id="p-counts"></p>
+            <div class="table-wrap">
+              <table class="table">
+                <colgroup>
+                  <col class="c-course"><col class="c-section"><col class="c-name"><col class="c-kind">
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th scope="col" data-str="preview.tableHead.course">UC</th>
+                    <th scope="col" data-str="preview.tableHead.section">Aula</th>
+                    <th scope="col" data-str="preview.tableHead.name">Ficheiro</th>
+                    <th scope="col" data-str="preview.tableHead.kind">O quê</th>
+                  </tr>
+                </thead>
+                <tbody id="p-rows"></tbody>
+              </table>
+              <p class="table__empty" id="p-empty" data-str="preview.empty" hidden></p>
+            </div>
+            <p class="small muted" id="p-truncated" hidden></p>
+          </div>
+
+          <!-- §7 Q1: default OFF, persisted to sync.auto_file, and the sync copies what it says. -->
+          <div class="stack stack--tight">
+            <label class="checkrow">
+              <input type="checkbox" id="chk-auto-file">
+              <span class="checkrow__text">
+                <span class="checkrow__label" data-str="preview.autoFile">
+                  Arrumar nas UCs depois de sincronizar
+                </span>
+                <span class="checkrow__hint" id="chk-auto-file-hint"
+                      data-str="preview.autoFileOff"></span>
+              </span>
+            </label>
+          </div>
+        </div>
+
+        <!-- live progress, only while a run is going -->
+        <div class="card" id="p-progress-card" hidden>
+          <div class="card__head">
+            <h2 class="card__title" data-str="syncing.heading">A sincronizar</h2>
+            <span class="card__spacer"></span>
+            <button class="btn" id="p-cancel" type="button">
+              <span class="i btn__icon" data-icon="x" aria-hidden="true"></span>
+              <span data-str="syncing.cancel">Cancelar</span>
+            </button>
+          </div>
+          <div class="progress" id="p-progress"></div>
+        </div>
+
+        <!-- done -->
+        <div class="card" id="p-done-card" hidden>
+          <div class="card__head">
+            <span class="i btn__icon i--ok i--lg" data-icon="check" aria-hidden="true"></span>
+            <h2 class="card__title" data-str="done.heading">Pronto</h2>
+            <span class="card__spacer"></span>
+            <span class="small muted" id="p-done-summary"></span>
+          </div>
+          <div class="row row--wrap">
+            <button class="btn btn--primary" id="p-open-inbox" type="button">
+              <span class="i btn__icon" data-icon="inbox" aria-hidden="true"></span>
+              <span data-str="done.openInbox">Abrir _INBOX</span>
+            </button>
+            <button class="btn" id="p-open-classes" type="button"
+                    data-str="done.openClasses"></button>
+            <button class="btn" id="p-report" type="button"
+                    data-str="done.report"></button>
+            <span class="grow"></span>
+            <span class="small muted" id="p-filed"></span>
+          </div>
+        </div>
+
+        <!-- cancelled -->
+        <div class="notice" id="p-cancelled" hidden>
+          <span class="i notice__icon" data-icon="info" aria-hidden="true"></span>
+          <span class="grow"><b data-str="cancelled.heading"></b> <span data-str="cancelled.body"></span></span>
+        </div>
+
+        <!-- error -->
+        <div class="notice notice--danger" id="p-error" hidden role="alert">
+          <span class="i notice__icon" data-icon="alert" aria-hidden="true"></span>
+          <span class="grow"><b data-str="error.heading"></b> <span id="p-error-text"></span></span>
+          <button class="btn" id="p-error-logs" type="button" data-str="error.openLogs"></button>
+        </div>
+
+      </div>
+    </section>
+
+  </main>
+
+  <!-- ============================================================ LOG DRAWER -->
+  <section class="drawer" id="drawer" data-open="false" aria-labelledby="drawer-btn">
+    <div class="drawer__head">
+      <button class="drawer__btn" id="drawer-btn" type="button" aria-expanded="false"
+              aria-controls="drawer-body">
+        <span class="i drawer__chev" data-icon="chevron-right" aria-hidden="true"></span>
+        <span data-str="app.log">Registo</span>
+        <span class="drawer__n" id="drawer-n"></span>
+      </button>
+    </div>
+    <div class="drawer__body" id="drawer-body">
+      <pre class="log" id="log" tabindex="0" aria-live="off"></pre>
+    </div>
+  </section>
+
+  <!-- ============================================================ FOOTER -->
+  <footer class="footer">
+    <span class="footer__status" id="status" role="status" aria-live="polite"></span>
+    <span class="footer__spacer"></span>
+    <!-- The stepper only allows going BACK, by design: a step you have not prepared cannot be
+         jumped to. This is the forward action, and it says what the next step will do. -->
+    <button class="btn btn--primary" id="btn-forward" type="button">
+      <span id="btn-forward-label">Continuar</span>
+      <span class="i btn__icon" data-icon="arrow-right" aria-hidden="true"></span>
+    </button>
+  </footer>
+</div>
+
+<!-- ============================================================ SETTINGS -->
+<div class="scrim" id="settings" hidden role="dialog" aria-modal="true"
+     aria-labelledby="settings-title">
+  <div class="sheet">
+    <div class="sheet__head">
+      <h2 class="sheet__title" id="settings-title" data-str="settings.heading">Definições</h2>
+      <span class="grow"></span>
+      <button class="btn btn--quiet" id="settings-close" type="button" data-str="app.close"></button>
+    </div>
+    <div class="tabs" role="tablist" aria-label="Definições">
+      <button class="tab" role="tab" id="tab-profiles" aria-selected="true"
+              aria-controls="panel-profiles" data-tab="profiles" data-str="settings.tabs.profiles"></button>
+      <button class="tab" role="tab" id="tab-routing" aria-selected="false"
+              aria-controls="panel-routing" data-tab="routing" data-str="settings.tabs.routing"></button>
+      <button class="tab" role="tab" id="tab-browser" aria-selected="false"
+              aria-controls="panel-browser" data-tab="browser" data-str="settings.tabs.browser"></button>
+      <button class="tab" role="tab" id="tab-sync" aria-selected="false"
+              aria-controls="panel-sync" data-tab="sync" data-str="settings.tabs.sync"></button>
+    </div>
+    <div class="sheet__body">
+      <div role="tabpanel" id="panel-profiles" aria-labelledby="tab-profiles">
+        <div class="stack">
+          <p class="small muted" data-str="settings.profiles.hint"></p>
+          <div id="s-profiles" class="stack"></div>
+          <div class="row">
+            <button class="btn" id="s-profile-add" type="button"
+                    data-str="settings.profiles.add"></button>
+          </div>
+        </div>
+      </div>
+      <div role="tabpanel" id="panel-routing" aria-labelledby="tab-routing" hidden>
+        <div class="stack">
+          <p class="small muted" data-str="settings.routing.hint"></p>
+          <div id="s-routing" class="stack"></div>
+          <div class="row">
+            <button class="btn" id="s-routing-add" type="button"
+                    data-str="settings.routing.add"></button>
+          </div>
+        </div>
+      </div>
+      <div role="tabpanel" id="panel-browser" aria-labelledby="tab-browser" hidden>
+        <div class="stack stack--loose">
+          <div class="field">
+            <label class="field__label" for="s-browser-preferred"
+                   data-str="settings.browser.preferred"></label>
+            <select class="select" id="s-browser-preferred">
+              <option value="auto" data-str="settings.browser.auto"></option>
+              <option value="edge" data-str="settings.browser.edge"></option>
+              <option value="chrome" data-str="settings.browser.chrome"></option>
+              <option value="brave" data-str="settings.browser.brave"></option>
+            </select>
+          </div>
+          <div class="field">
+            <label class="field__label" for="s-session-mode"
+                   data-str="settings.browser.sessionMode"></label>
+            <select class="select" id="s-session-mode">
+              <option value="persistent" data-str="settings.browser.persistent"></option>
+              <option value="ephemeral" data-str="settings.browser.ephemeral"></option>
+            </select>
+          </div>
+          <p class="small muted" id="s-browser-found"></p>
+        </div>
+      </div>
+      <div role="tabpanel" id="panel-sync" aria-labelledby="tab-sync" hidden>
+        <div class="stack stack--loose">
+          <div class="field">
+            <label class="field__label" for="s-delay" data-str="settings.sync.delay"></label>
+            <div class="row">
+              <input class="control range grow" id="s-delay" type="range" min="0" max="10"
+                     step="0.1">
+              <span class="small nowrap" id="s-delay-value"></span>
+            </div>
+            <p class="small muted" data-str="settings.sync.delayHint"></p>
+          </div>
+          <label class="checkrow">
+            <input type="checkbox" id="s-auto-file">
+            <span class="checkrow__text">
+              <span class="checkrow__label" data-str="settings.sync.autoFile"></span>
+            </span>
+          </label>
+          <div class="field">
+            <label class="field__label" for="s-year" data-str="settings.year"></label>
+            <div class="row">
+              <select class="select grow" id="s-year">
+                <option value="auto" data-str="settings.yearAuto"></option>
+                <option value="custom" data-str="settings.yearManual"></option>
+              </select>
+              <input class="control nowrap" id="s-year-custom" type="text" inputmode="numeric"
+                     maxlength="4" size="6" aria-label="Ano letivo com quatro dígitos"
+                     placeholder="2627">
+            </div>
+            <p class="small muted" data-str="settings.sync.yearHint"></p>
+          </div>
+          <div class="field">
+            <span class="field__label" data-str="settings.sync.skipTitle"></span>
+            <p class="small muted" data-str="settings.sync.skipHint"></p>
+            <div id="s-skip" class="stack stack--tight"></div>
+            <div class="row">
+              <button class="btn" id="s-skip-add" type="button"
+                      data-str="settings.sync.skipAdd"></button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="sheet__foot">
+      <span class="small" id="settings-msg" role="status" aria-live="polite"></span>
+      <span class="grow"></span>
+      <button class="btn" id="settings-cancel" type="button" data-str="app.cancel"></button>
+      <button class="btn btn--primary" id="settings-save" type="button"
+              data-str="app.save"></button>
+    </div>
+  </div>
+</div>
+
+<!-- Classic scripts, in order: strings.js publishes STR/plural/fill, then app.js boots.
+     `type="module"` cannot be used: a file:// document has an opaque origin, so a module fetch
+     fails WebView2's CORS check and nothing would run. Verified in the browser_exec pass. -->
+<script src="strings.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

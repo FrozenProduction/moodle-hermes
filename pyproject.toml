@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "moodle-hermes"
+version = "1.0.0"
+description = "Pull Moodle material into a Hermes uni/ folder, from a Windows desktop app or the CLI."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "playwright==1.65.2",
+    "platformdirs==4.14.8",
+    "psutil==7.2.2",
+]
+
+[project.optional-dependencies]
+app = ["pywebview==6.2.1", "pythonnet==3.2.1"]
+test = ["pytest==9.2.0"]
+
+[project.scripts]
+moodle-hermes = "moodle_hermes.__main__:main"
+
+[project.gui-scripts]
+moodle-hermes-app = "moodle_hermes.app.main:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"moodle_hermes.app" = ["ui/*.html", "ui/*.css", "ui/*.js", "ui/icons/*.svg"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "browser: needs a real Chromium (skipped when none is available)",
+]
+addopts = "-q"

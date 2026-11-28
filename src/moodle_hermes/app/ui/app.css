@@ -1,0 +1,1006 @@
+/* Moodle Hermes — one calm window, Windows 11 native.
+ *
+ * THE RULES THIS FILE KEEPS
+ *   1. Every colour is a token. Two palettes: light and dark. WHICH one applies is decided in this
+ *      order: an explicit `data-theme` on <html> (the topbar toggle, persisted in localStorage),
+ *      then the OS (`prefers-color-scheme`). With no override the window follows Windows, and the
+ *      same dark token block serves both routes - declared once, applied twice - so a manual dark
+ *      and an OS dark cannot drift apart.
+ *   2. Contrast, measured (not rounded up): body text >= 4.5:1 on its own surface, large text and
+ *      non-text UI (borders, focus rings, icons) >= 3:1. The numbers are in the comments.
+ *   3. An 8 px grid: every gap, pad and height is a multiple of 4, and the rhythm is 8.
+ *   4. The accent is the logo's #007A48 in light mode. On dark it becomes #3FB27F: the brand green
+ *      at 3.01:1 on #202020 cannot carry small text, so the DARK accent is a lighter tint of the
+ *      same hue (#3FB27F is #007A48's hue at a higher L*), and #007A48 stays the mark's colour.
+ *   5. No gradients on chrome, no glass, no shadows beyond a 1 px border and one soft elevation
+ *      for the modal. Motion is two durations and stops dead under prefers-reduced-motion.
+ *   6. `min-height` on buttons is 32 px with 8 px of padding: a comfortable target at this density,
+ *      and 44 px on the one row that is the primary action.
+ */
+
+/* ------------------------------------------------------------------ tokens: light (default) */
+:root {
+  /* `light dark` is the DEFAULT: native widgets, scrollbars and form controls follow the OS. The
+     explicit `data-theme` rules at the bottom of this block pin it to the theme in use. */
+  color-scheme: light dark;
+
+  --font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial,
+          sans-serif;
+  --font-heading: "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --mono: "Cascadia Mono", Consolas, ui-monospace, "SF Mono", Menlo, monospace;
+
+  /* surfaces */
+  --bg: #F3F3F3;              /* window */
+  --surface: #FFFFFF;         /* cards, inputs */
+  --surface-2: #FAFAFA;       /* table header, inset rows */
+  --surface-3: #F0F0F0;       /* hover on a row */
+  --line: #E2E2E2;            /* 1 px separators */
+  --line-strong: #C9C9C9;     /* 1.66:1 vs --surface. Deliberately below 3:1: this is the Win11
+                                 input outline, not the thing that carries the control's meaning.
+                                 The control always has a visible label, and the 3:1+ signal that
+                                 matters is the focus ring (#0058B0, 6.95:1). */
+
+  /* ink */
+  --ink: #1B1B1B;             /* 17.2:1 on --surface */
+  --ink-2: #4A4A4A;           /* 8.9:1 on --surface */
+  --ink-3: #6B6B6B;           /* 5.3:1 on --surface, 4.8:1 on --bg: the dimmest text allowed */
+
+  /* brand + accent */
+  --brand: #007A48;           /* the logo's base. 4.88:1 on #F3F3F3, 3.01:1 on #202020 */
+  --accent: #007A48;          /* 5.4:1 on --surface: passes for text AND for UI */
+  --accent-ink: #FFFFFF;      /* on --accent: 5.4:1 */
+  --accent-hover: #00653C;
+  --accent-soft: #E8F3ED;     /* 1.09:1 vs surface - decorative tint only, never text on its own */
+  --accent-soft-ink: #005536; /* 7.9:1 on --accent-soft */
+
+  /* status: text colours are chosen to pass 4.5:1 on --surface */
+  --ok: #0F6B3E;
+  --ok-soft: #E6F2EB;
+  --warn: #8A5A00;
+  --warn-soft: #FBF0D9;
+  --danger: #A32219;
+  --danger-soft: #FCEBE9;
+
+  /* focus: a 2 px ring with a 2 px offset. On --surface #0058B0 is 6.95:1. */
+  --focus: #0058B0;
+  --focus-width: 2px;
+
+  /* geometry: 8 px grid */
+  --u: 8px;
+  --r-sm: 4px;
+  --r: 6px;
+  --r-lg: 8px;
+  --control-h: 32px;
+  --row-h: 36px;
+
+  /* motion: two durations, one curve */
+  --fast: 90ms;
+  --settle: 160ms;
+  --ease: cubic-bezier(.2, .8, .3, 1);
+
+  --elev: 0 8px 28px rgba(0, 0, 0, .14), 0 1px 2px rgba(0, 0, 0, .08);
+}
+
+/* ------------------------------------------------------------------ tokens: dark
+ *
+ * THE SAME VALUES, TWO ROUTES. A CSS custom property cannot hold a block of other custom
+ * properties, so the dark palette is written twice - once for the OS route, once for the manual
+ * route - and the duplication is dangerous: a hand edit to one copy is exactly how a manual dark
+ * with a stale `--line` ships. tests/test_ui_csp.py therefore compares the two rule BODIES and
+ * fails unless they are byte-identical.
+ *
+ *   OS route:     @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) }
+ *   manual route: :root[data-theme="dark"]
+ *
+ * `:not([data-theme="light"])` is what keeps a light override from being overridden back by
+ * Windows: on a dark desktop, choosing LIGHT must win.
+ */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #1B1B1B;
+    --surface: #232323;
+    --surface-2: #292929;
+    --surface-3: #2E2E2E;
+    --line: #333333;
+    --line-strong: #4A4A4A;
+
+    --ink: #F2F2F2;            /* 14.0:1 on --surface */
+    --ink-2: #C2C2C2;          /* 8.8:1 */
+    --ink-3: #9A9A9A;          /* 5.6:1 on --surface, 6.1:1 on --bg */
+
+    /* #007A48 is only 3.01:1 on #202020: usable as the mark, not as text or a control.
+       This is the same hue at a higher L*, measured 5.9:1 on --surface. */
+    --accent: #3FB27F;
+    --accent-ink: #0C1F16;     /* on --accent: 6.45:1 */
+    --accent-hover: #55C592;
+    --accent-soft: #1D3329;
+    --accent-soft-ink: #8ED9B4; /* 8.2:1 on --accent-soft */
+
+    --ok: #5FCB92;
+    --ok-soft: #17301F;
+    --warn: #E0B25C;
+    --warn-soft: #322818;
+    --danger: #FF9C93;
+    --danger-soft: #3A1D1B;
+
+    --focus: #6FB6FF;          /* 7.3:1 on --surface */
+
+    --elev: 0 10px 34px rgba(0, 0, 0, .55), 0 1px 2px rgba(0, 0, 0, .4);
+
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --bg: #1B1B1B;
+  --surface: #232323;
+  --surface-2: #292929;
+  --surface-3: #2E2E2E;
+  --line: #333333;
+  --line-strong: #4A4A4A;
+
+  --ink: #F2F2F2;            /* 14.0:1 on --surface */
+  --ink-2: #C2C2C2;          /* 8.8:1 */
+  --ink-3: #9A9A9A;          /* 5.6:1 on --surface, 6.1:1 on --bg */
+
+  /* #007A48 is only 3.01:1 on #202020: usable as the mark, not as text or a control.
+     This is the same hue at a higher L*, measured 5.9:1 on --surface. */
+  --accent: #3FB27F;
+  --accent-ink: #0C1F16;     /* on --accent: 6.45:1 */
+  --accent-hover: #55C592;
+  --accent-soft: #1D3329;
+  --accent-soft-ink: #8ED9B4; /* 8.2:1 on --accent-soft */
+
+  --ok: #5FCB92;
+  --ok-soft: #17301F;
+  --warn: #E0B25C;
+  --warn-soft: #322818;
+  --danger: #FF9C93;
+  --danger-soft: #3A1D1B;
+
+  --focus: #6FB6FF;          /* 7.3:1 on --surface */
+
+  --elev: 0 10px 34px rgba(0, 0, 0, .55), 0 1px 2px rgba(0, 0, 0, .4);
+
+  color-scheme: dark;
+}
+
+/* A manual LIGHT choice must also pin the native widgets: on a dark desktop, `light dark` would
+   otherwise keep dark scrollbars and a dark caret inside a light window. */
+:root[data-theme="light"] { color-scheme: light; }
+
+/* ------------------------------------------------------------------ reset, in one place */
+*, *::before, *::after { box-sizing: border-box; }
+
+html, body { height: 100%; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 400 13px/1.45 var(--font);
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  overflow: hidden;                       /* the app owns its own scroll areas */
+  user-select: none;                      /* it is an app window, not a document */
+}
+
+h1, h2, h3 { margin: 0; font-family: var(--font-heading); font-weight: 600; }
+p { margin: 0; }
+button { font: inherit; color: inherit; }
+
+/* Only real inputs take text selection back. */
+input, textarea, .selectable { user-select: text; }
+
+/* One focus treatment, everywhere, and it is never removed: `:focus-visible` so a mouse click on a
+   button does not ring, but Tab always does. 2 px ring + 2 px offset clears 3:1 on both surfaces. */
+:focus-visible {
+  outline: var(--focus-width) solid var(--focus);
+  outline-offset: 2px;
+  border-radius: var(--r-sm);
+}
+
+/* ------------------------------------------------------------------ app frame */
+.app {
+  display: grid;
+  /* Five children: topbar, nav, main, drawer, footer. The `1fr` belongs to MAIN - with only three
+     tracks declared, the slack landed on the nav and opened a 218 px hole above the content. */
+  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+  height: 100%;
+  min-height: 0;
+}
+
+/* PLACEMENT IS EXPLICIT, NOT AUTO-FLOW. The nav is `display: none` on a non-step view, so it stops
+   being a grid item and everything below it slid up one track: the DRAWER landed in the `1fr` row
+   and stretched to 270 px - a closed drawer drawing a tall empty band above the footer. Naming the
+   row for each region makes the layout independent of which children happen to be visible. */
+.app > .topbar { grid-row: 1; }
+.app > nav { grid-row: 2; }
+.app > .body { grid-row: 3; }
+.app > .drawer { grid-row: 4; }
+.app > .footer { grid-row: 5; }
+
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px 0;
+  min-height: 52px;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.brand__mark {
+  width: 22px;
+  height: 22px;
+  flex: 0 0 auto;
+  background: var(--brand);
+  /* The logo as a mask: one file, any colour, no second copy of the path. The copy in
+     ui/icons/ is what ships inside the bundle; assets/brand/logo.svg is the master. */
+  -webkit-mask: url("icons/logo.svg") center / contain no-repeat;
+  mask: url("icons/logo.svg") center / contain no-repeat;
+}
+.brand__name {
+  font-family: var(--font-heading);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -.01em;
+  white-space: nowrap;
+}
+.brand__sub {
+  color: var(--ink-3);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.topbar__spacer { flex: 1 1 auto; }
+
+/* ------------------------------------------------------------------ steps */
+.steps {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 16px 8px;
+  list-style: none;
+  margin: 0;
+}
+.step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px 6px 8px;
+  border: 0;
+  border-radius: var(--r);
+  background: none;
+  color: var(--ink-3);
+  font-size: 12px;
+  cursor: pointer;
+  min-height: var(--control-h);
+  transition: background var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.step:hover:not(:disabled) { background: var(--surface-3); color: var(--ink-2); }
+.step[aria-current="step"] { color: var(--ink); font-weight: 600; }
+.step:disabled { cursor: default; opacity: .55; }
+.step__n {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1px solid var(--line-strong);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.step[aria-current="step"] .step__n {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+.step[data-done="true"] .step__n {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-soft-ink);
+}
+.step__sep { width: 12px; height: 1px; background: var(--line-strong); flex: 0 0 auto; }
+
+/* ------------------------------------------------------------------ scroll body */
+/* A flex column, not a grid: step 3 is the one view whose content should fill the window (the
+   preview table grows and the action row stays at the bottom). A grid with `align-content: start`
+   left the card floating with ~230 px of dead space underneath. */
+.body {
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.body > * { flex: 0 0 auto; min-height: 0; }
+
+/* Step 3 fills the space: table grows, the checkbox and sync button sit at the bottom. */
+#view-step-3 {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+#view-step-3 > .stack { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+#view-step-3 > .stack > .card:first-child { flex: 1 1 auto; min-height: 0; display: flex;
+                                            flex-direction: column; }
+#view-step-3 > .stack > .card:first-child > .stack { flex: 1 1 auto; min-height: 0;
+                                                     display: flex; flex-direction: column; }
+#view-step-3 .table-wrap { flex: 1 1 auto; max-height: none; min-height: 7rem; }
+#view-step-3 .table__empty { flex: 1 1 auto; display: grid; place-items: center; }
+
+/* ------------------------------------------------------------------ card */
+.card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  padding: 16px;
+}
+.card__head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.card__title { font-size: 13px; font-weight: 600; }
+.card__hint { color: var(--ink-3); font-size: 12px; }
+.card__spacer { flex: 1 1 auto; }
+
+/* ------------------------------------------------------------------ fields */
+.field { display: grid; gap: 4px; min-width: 0; }
+.field__label { color: var(--ink-2); font-size: 12px; }
+.field__row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+
+.control,
+.select {
+  height: var(--control-h);
+  min-width: 0;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
+.select { padding-right: 4px; }
+.control:disabled, .select:disabled { color: var(--ink-3); background: var(--surface-2); }
+.range { height: var(--control-h); padding: 0; border: 0; background: none; accent-color: var(--accent); }
+
+.path {
+  font-family: var(--mono);
+  font-size: 12px;
+  /* A BLOCK, not a flex box. `display: flex` made the text an anonymous flex item with
+     `min-width: auto`, so a long path overflowed out of the box instead of being clipped: measured
+     at text starting 221 px to the LEFT of its own container, which is what read as
+     "right-aligned across a wide dark box" (smoke test 28/11). `direction: ltr` for the same
+     reason - an rtl paragraph inside a flex box overflowed leftwards too. A block with an
+     explicit line-height centres the text and lets `text-overflow` do its job. */
+  direction: ltr;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 8px;
+  height: var(--control-h);
+  line-height: calc(var(--control-h) - 2px);   /* minus the 1 px border, top and bottom */
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--surface-2);
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.path--empty { color: var(--ink-3); font-family: var(--font); }
+.path--inline { height: auto; padding: 4px 8px; font-size: 11.5px; line-height: 1.5;
+                white-space: pre-wrap; word-break: break-all; }
+
+/* ------------------------------------------------------------------ buttons */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: var(--control-h);
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 400;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--fast) var(--ease), border-color var(--fast) var(--ease);
+}
+.btn:hover:not(:disabled) { background: var(--surface-3); }
+.btn:active:not(:disabled) { background: var(--surface-2); }
+.btn:disabled { color: var(--ink-3); cursor: default; background: var(--surface-2); }
+
+.btn--primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+.btn--primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+.btn--primary:disabled {
+  background: var(--surface-2);
+  border-color: var(--line);
+  color: var(--ink-3);
+}
+
+/* The one big action on the third step: taller, because it is what the window is for. */
+.btn--lg { height: 40px; padding: 0 20px; font-size: 13px; }
+
+.btn--quiet { border-color: transparent; background: none; }
+.btn--quiet:hover:not(:disabled) { background: var(--surface-3); }
+
+/* An icon-only topbar button (the theme toggle): a square, so it stands the same height as
+ * `Definições` beside it and the two hover washes read as one row of controls. The `padding: 0
+ * 12px` of `.btn` would make it 40 px wide with a 16 px glyph in it - a wide, empty-looking
+ * target - so the horizontal padding is dropped and the width takes the control height. */
+.btn--icon { width: var(--control-h); padding: 0; flex: 0 0 auto; }
+
+/* THE TWO QUIET TOPBAR CONTROLS ARE ONE GROUP. `.topbar` spaces its children 12 px apart, which is
+ * right between the brand and the actions but wrong INSIDE them: 12 px between the toggle and
+ * «Definições» read as two unrelated buttons. A 4 px gap keeps their hover washes visually
+ * separate while making the pair read as one cluster - and it is a real gap, not a negative margin
+ * borrowed back from the parent. */
+.topbar__actions { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+
+.btn__icon { width: 16px; height: 16px; flex: 0 0 auto; }
+
+/* ------------------------------------------------------------------ session badge */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.badge__dot { width: 6px; height: 6px; border-radius: 50%; flex: 0 0 auto; }
+.badge--ok { background: var(--ok-soft); color: var(--ok); }
+.badge--ok .badge__dot { background: var(--ok); }
+.badge--expiring { background: var(--warn-soft); color: var(--warn); }
+.badge--expiring .badge__dot { background: var(--warn); }
+.badge--signed_out { background: var(--danger-soft); color: var(--danger); }
+.badge--signed_out .badge__dot { background: var(--danger); }
+.badge--unknown { background: var(--surface-3); color: var(--ink-2); }
+.badge--unknown .badge__dot { background: var(--ink-3); }
+
+/* ------------------------------------------------------------------ course chips */
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0 10px 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r);
+  background: var(--surface);
+  cursor: pointer;
+  font-size: 13px;
+  transition: background var(--fast) var(--ease), border-color var(--fast) var(--ease);
+}
+.chip:hover { background: var(--surface-3); }
+.chip[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+}
+.chip__check {
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  background: var(--surface);
+}
+.chip[aria-pressed="true"] .chip__check { background: var(--accent); border-color: var(--accent); }
+/* The checkmark is a MASKED SPAN (`.i[data-icon="check"]`), never an inline <svg>: `icon()` builds
+ * `<span class="i" data-icon="check">` and index.html has no inline SVG anywhere. The old selector
+ * said `.chip__check svg`, which matched nothing, so the tick was visible on every chip including
+ * the unselected ones - the "empty checkbox" was a filled box with a tick in it.
+ * `.i` carries 16 px and `flex: 0 0 auto` from the base rule, so it is sized down here instead. */
+.chip__check .i { width: 12px; height: 12px; color: var(--accent-ink); opacity: 0; }
+.chip[aria-pressed="true"] .chip__check .i { opacity: 1; }
+.chip__label { max-width: 22rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip__new {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ------------------------------------------------------------------ table */
+.table-wrap {
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  overflow: auto;
+  max-height: 15rem;
+  background: var(--surface);
+}
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  table-layout: fixed;
+}
+.table th, .table td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.table th {
+  position: sticky;
+  top: 0;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-weight: 600;
+  z-index: 1;
+}
+.table tr:last-child td { border-bottom: 0; }
+.table td { color: var(--ink); }
+.table col.c-course { width: 20%; }
+.table col.c-section { width: 14%; }
+.table col.c-name { width: 50%; }
+.table col.c-kind { width: 16%; }
+.table__empty { padding: 24px 8px; text-align: center; color: var(--ink-3); }
+
+.kind { font-weight: 600; }
+.kind--new { color: var(--accent); }
+.kind--revised { color: var(--warn); }
+.kind--skipped { color: var(--ink-3); }
+.kind--blind { color: var(--warn); }
+
+/* ------------------------------------------------------------------ counts strip */
+.counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.counts b { font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
+
+/* ------------------------------------------------------------------ checkbox row */
+.checkrow {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-height: 32px;
+  padding: 4px 0;
+}
+.checkrow input {
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+  flex: 0 0 auto;
+}
+.checkrow__text { display: grid; gap: 2px; min-width: 0; }
+.checkrow__label { font-size: 13px; }
+.checkrow__hint { color: var(--ink-3); font-size: 12px; }
+
+/* ------------------------------------------------------------------ progress */
+.progress {
+  display: grid;
+  gap: 8px;
+}
+.progress__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.progress__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.progress__n { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.bar {
+  grid-column: 1 / -1;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+.bar__fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width var(--settle) var(--ease);
+}
+/* The width lives in the stylesheet, not on the element: under `style-src 'self'` an inline
+   `style="width:…"` is refused, and a custom property set via CSSOM counts as inline. app.js sets
+   `data-pct` and these ten rules do the rest - a progress bar with 10% resolution is enough. */
+.bar[data-pct="0"]   .bar__fill { width: 0; }
+.bar[data-pct="10"]  .bar__fill { width: 10%; }
+.bar[data-pct="20"]  .bar__fill { width: 20%; }
+.bar[data-pct="30"]  .bar__fill { width: 30%; }
+.bar[data-pct="40"]  .bar__fill { width: 40%; }
+.bar[data-pct="50"]  .bar__fill { width: 50%; }
+.bar[data-pct="60"]  .bar__fill { width: 60%; }
+.bar[data-pct="70"]  .bar__fill { width: 70%; }
+.bar[data-pct="80"]  .bar__fill { width: 80%; }
+.bar[data-pct="90"]  .bar__fill { width: 90%; }
+.bar[data-pct="100"] .bar__fill { width: 100%; }
+.bar--indeterminate .bar__fill {
+  width: 30%;
+  animation: slide 1.4s var(--ease) infinite;
+}
+@keyframes slide {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(340%); }
+}
+
+/* ------------------------------------------------------------------ log drawer */
+.drawer {
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+  display: grid;
+  /* `minmax(0, 0fr)`, not `0fr`: an fr track has an automatic MINIMUM, so the log's own
+     9rem height kept the "closed" row 144 px tall. The drawer looked closed and ate 270 px of the
+     window, which is the big empty band above it on a maximised screen (smoke test 28/11). */
+  grid-template-rows: auto minmax(0, 0fr);
+  transition: grid-template-rows var(--settle) var(--ease);
+  min-height: 0;
+}
+/* Open: the log takes its own 9rem and the app row grows to fit it. `1fr` here cannot work - the
+   drawer's row in `.app` is `auto`, so there is no free space for a fraction to claim. The open
+   state sets a HEIGHT, which is a size the parent can honour. */
+.drawer[data-open="true"] {
+  grid-template-rows: auto auto;
+  height: calc(36px + 9rem);          /* the head, plus the log's own height */
+}
+.drawer__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 16px;
+  min-height: 36px;
+}
+.drawer__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  color: var(--ink-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+.drawer__btn:hover { background: var(--surface-3); color: var(--ink); }
+.drawer__chev { width: 14px; height: 14px; transition: transform var(--settle) var(--ease); }
+.drawer[data-open="true"] .drawer__chev { transform: rotate(90deg); }
+.drawer__n { color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.drawer__body { overflow: hidden; min-height: 0; }
+.log {
+  margin: 0;
+  padding: 8px 16px 16px;
+  height: 9rem;
+  overflow: auto;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ink-2);
+  background: var(--surface);
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+
+/* ------------------------------------------------------------------ footer */
+.footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+  min-height: 56px;
+}
+.footer__spacer { flex: 1 1 auto; }
+.footer__status {
+  color: var(--ink-3);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+/* ------------------------------------------------------------------ states (first run, errors) */
+.centred {
+  /* Centred, and still reachable when the card is taller than the window. `place-items: center`
+     put the card's top at -59 px on a short window with NO way to scroll to it (measured 28/11);
+     `safe center` keeps the centring when the card fits and falls back to start alignment the
+     moment it does not, so the whole card can be scrolled into view. The plain `center` above it
+     is the fallback for a host that does not know `safe`. */
+  display: grid;
+  align-content: center;
+  align-content: safe center;
+  justify-items: center;
+  padding: 24px 16px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+.state {
+  width: min(34rem, 100%);
+  display: grid;
+  gap: 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  padding: 24px;
+}
+.state__mark { width: 56px; height: 56px; justify-self: start; }
+.state--error .state__mark { color: var(--danger); }
+.state--offline .state__mark { color: var(--warn); }
+.state__title { font-size: 18px; letter-spacing: -.015em; }
+.state__body { color: var(--ink-2); font-size: 13px; line-height: 1.55; }
+.state__actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.state__list {
+  margin: 0;
+  padding: 8px 12px;
+  list-style: none;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--ink-2);
+  display: grid;
+  gap: 4px;
+  user-select: text;
+}
+
+/* ------------------------------------------------------------------ notice + inline messages */
+.notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--r);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.notice--warn { background: var(--warn-soft); border-color: transparent; color: var(--warn); }
+.notice--danger { background: var(--danger-soft); border-color: transparent; color: var(--danger); }
+.notice__icon { width: 16px; height: 16px; flex: 0 0 auto; margin-top: 1px; }
+
+/* ------------------------------------------------------------------ settings panel */
+.scrim {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, .38);
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  z-index: 20;
+}
+.scrim[hidden] { display: none; }
+/* FIXED SIZE, NOT CONTENT-SIZED (28/11/2026).
+ *
+ * `max-height` + a `1fr` row meant the sheet shrink-wrapped whichever tab was showing, so moving
+ * from Perfis to Sincronização made the dialog grow and re-centre under the cursor - four jumps for
+ * four tabs. A real height pins it: the box never changes, and the body scrolls instead.
+ *
+ * `minmax(0, 1fr)` rather than `1fr` on the body row, because a grid item's automatic minimum size
+ * is its content: without the 0 the body would refuse to shrink and push the footer out of the box.
+ * `100vw/100vh` minus the scrim's padding would overflow on a small window, so the vw/vh caps do
+ * the clamping and the scrim's `padding: 24px` does the breathing room.
+ */
+.sheet {
+  width: min(46rem, 94vw);
+  height: min(36rem, 86vh);
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  box-shadow: var(--elev);
+  overflow: hidden;
+}
+.sheet__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.sheet__title { font-size: 14px; font-weight: 600; }
+.tabs {
+  display: flex;
+  gap: 2px;
+  padding: 8px 16px 0;
+  border-bottom: 1px solid var(--line);
+}
+.tab {
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--ink-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+.tab[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600; }
+.tab:hover { color: var(--ink); }
+/* The body is the only thing that moves between tabs: it scrolls, the box does not.
+ * `min-height: 0` is required, not decorative - see the note on `.sheet`.
+ * `overscroll-behavior: contain` stops a scroll at the end of a tab from scrolling the page behind
+ * the scrim, which is the classic modal-scroll defect. */
+.sheet__body {
+  overflow-y: auto;
+  min-height: 0;
+  overscroll-behavior: contain;
+  padding: 16px;
+  display: grid;
+  gap: 16px;
+  align-content: start;
+}
+/* Every tab's root is the same grid, so the first row of Perfis, Encaminhamento, Browser and
+ * Sincronização all start on the same line whatever their content. */
+.sheet__body > [role="tabpanel"] { min-width: 0; }
+.sheet__body > [role="tabpanel"][hidden] { display: none; }
+/* ONE COLUMN, ONE RHYTHM. Every tab is the same single-column stack with the same gap and the same
+ * label/control geometry, so switching tabs does not move a single control sideways: labels sit on
+ * the same left edge, inputs share one width, and the add-row buttons sit at the same inset.
+ * `align-content: start` keeps a short tab (Browser) from spreading its two fields to the top and
+ * bottom of the taller box the fixed height now guarantees. */
+.sheet__body [role="tabpanel"] > .stack {
+  gap: 14px;
+  align-content: start;
+}
+.sheet__body .field__label { display: block; min-height: 16px; }
+/* A control that fills its field is the default in this sheet; the sweep keeps the range and the
+ * year select from being the only two rows that line up. */
+.sheet__body .field > .control,
+.sheet__body .field > .select { width: 100%; }
+.sheet__body .s-row { width: 100%; }
+.sheet__foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+}
+
+/* ------------------------------------------------------------------ icon masks
+   One rule per icon, so no element needs a `style` attribute (which `style-src 'self'` would
+   refuse) and no script has to build CSS at run-time. The URL resolves next to this file. */
+.i[data-icon="folder"] { --i: url("icons/folder.svg"); }
+.i[data-icon="refresh"] { --i: url("icons/refresh.svg"); }
+.i[data-icon="check"] { --i: url("icons/check.svg"); }
+.i[data-icon="x"] { --i: url("icons/x.svg"); }
+.i[data-icon="alert"] { --i: url("icons/alert.svg"); }
+.i[data-icon="wifi-off"] { --i: url("icons/wifi-off.svg"); }
+.i[data-icon="log-in"] { --i: url("icons/log-in.svg"); }
+.i[data-icon="log-out"] { --i: url("icons/log-out.svg"); }
+.i[data-icon="sliders"] { --i: url("icons/sliders.svg"); }
+.i[data-icon="arrow-right"] { --i: url("icons/arrow-right.svg"); }
+.i[data-icon="external"] { --i: url("icons/external.svg"); }
+.i[data-icon="file-text"] { --i: url("icons/file-text.svg"); }
+.i[data-icon="chevron-right"] { --i: url("icons/chevron-right.svg"); }
+.i[data-icon="chevron-down"] { --i: url("icons/chevron-down.svg"); }
+.i[data-icon="info"] { --i: url("icons/info.svg"); }
+.i[data-icon="inbox"] { --i: url("icons/inbox.svg"); }
+.i[data-icon="download"] { --i: url("icons/download.svg"); }
+.i[data-icon="spinner"] { --i: url("icons/spinner.svg"); }
+.i[data-icon="clock"] { --i: url("icons/clock.svg"); }
+.i[data-icon="plus"] { --i: url("icons/plus.svg"); }
+.i[data-icon="minus"] { --i: url("icons/minus.svg"); }
+.i[data-icon="trash"] { --i: url("icons/trash.svg"); }
+.i[data-icon="sun"] { --i: url("icons/sun.svg"); }
+.i[data-icon="moon"] { --i: url("icons/moon.svg"); }
+
+/* ------------------------------------------------------------------ utilities */
+.row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.row--wrap { flex-wrap: wrap; }
+/* One editable settings row: a whole profile, a routing pair, a skip pattern. It wraps instead of
+ * squeezing, and its controls share the width without the text field collapsing to nothing. */
+.s-row {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+.s-row .control { min-width: 88px; }
+.s-row .path { font-size: 12px; color: var(--ink-3); overflow-wrap: anywhere; }
+.s-row .btn--quiet[aria-label] { flex: 0 0 auto; }
+.stack { display: grid; gap: 8px; min-width: 0; }
+.stack--tight { gap: 4px; }
+.stack--loose { gap: 16px; }
+.grow { flex: 1 1 auto; min-width: 0; }
+.muted { color: var(--ink-3); }
+.small { font-size: 12px; }
+.nowrap { white-space: nowrap; }
+.sr {
+  position: absolute;
+  width: 1px; height: 1px;
+  padding: 0; margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+[hidden] { display: none !important; }
+
+.icon { width: 16px; height: 16px; flex: 0 0 auto; }
+
+/* A masked icon span: the SVG is fetched once, the colour is CSS. */
+/* The mask URL comes from a `data-icon` ATTRIBUTE, matched by the rules above. A strict
+   `style-src 'self'` blocks inline `style=""`, so no icon element carries a style of its own. */
+.i {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  background-color: currentColor;
+  -webkit-mask: var(--i) center / contain no-repeat;
+  mask: var(--i) center / contain no-repeat;
+  vertical-align: -2px;
+}
+.i--lg { width: 18px; height: 18px; }
+.i--ok { color: var(--ok); }
+
+/* The theme toggle's glyph. `--accent` in both modes, and measured on its own surface: 5.4:1 in
+   light, 5.9:1 in dark. The button already carries a name, so the icon is decoration and is
+   `aria-hidden`; the colour is what says "this is the control you are looking for" without a
+   second label in the topbar. */
+#btn-theme .i { color: var(--accent); }
+#btn-theme:hover .i { color: var(--accent-hover); }
+
+.spin { animation: spin 900ms linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* ------------------------------------------------------------------ reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+  .bar--indeterminate .bar__fill { width: 100%; opacity: .5; }
+}
+
+/* ------------------------------------------------------------------ forced colours */
+@media (forced-colors: active) {
+  .btn, .chip, .card, .control, .select, .table-wrap { border: 1px solid CanvasText; }
+  .btn--primary { background: Highlight; color: HighlightText; }
+  .badge, .chip__new { border: 1px solid CanvasText; }
+  .bar__fill { background: Highlight; }
+}

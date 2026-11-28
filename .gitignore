@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+.eggs/
+
+# Test and scratch output
+.pytest_cache/
+.coverage
+htmlcov/
+scripts/_probe_files/
+scripts/probe-webview-result.json
+
+# Never commit an app-generated build artefact or a local config
+*.log
+*.log.*
+config.bad-*.json
+
+# A uni tree checked out inside the repo, and the state the app writes beside it
+uni/
+.moodle-profile/
+.moodle-downloads/
+
+# Editor and OS noise
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
