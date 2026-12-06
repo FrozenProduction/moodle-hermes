@@ -92,7 +92,7 @@ class TestSurface:
     # pywebview calls every payload-taking method with ONE positional argument; the no-argument
     # methods are called with none. This table is what the harness below follows.
     TAKES_PAYLOAD = {"save_settings", "pick_folder", "list_courses", "preview", "sync", "poll",
-                     "open_folder", "report"}
+                     "open_folder", "report", "window_action"}
     NO_PAYLOAD = {"get_state", "sign_out", "cancel", "login", "quit"}
 
     def test_the_payload_table_matches_the_surface(self):
@@ -221,6 +221,27 @@ class TestOpenFolder:
 
     def test_a_configured_root_is_allowed(self, api, uni):
         assert api._resolve_inside_roots(uni / "classes") == (uni / "classes").resolve()
+
+
+class TestWindowAction:
+    def test_minimize_and_toggle_maximize_work_and_validate(self, api):
+        assert api.window_action({"action": "minimize"})["ok"] is True
+        res = api.window_action({"action": "toggle_maximize"})
+        assert res["ok"] is True and res["maximized"] is True
+        res2 = api.window_action({"action": "toggle_maximize"})
+        assert res2["ok"] is True and res2["maximized"] is False
+
+    def test_invalid_window_action_or_edge_is_refused(self, api):
+        for bad in (None, "minimize", {}, {"action": "close"}, {"action": "resize_start", "edge": "top"}):
+            res = api.window_action(bad)
+            assert res["ok"] is False
+            assert res["error"]["code"] == api_mod.E_BAD_ARGS, bad
+
+    def test_on_progress_populates_poll(self, api):
+        api._on_progress("IA", 3, 10)
+        res = api.poll({"cursor": 0})
+        assert res["ok"] is True
+        assert res["progress"] == [{"course": "IA", "done": 3, "total": 10}]
 
 
 class TestArguments:
@@ -1077,3 +1098,30 @@ class TestIsLoggedInRejectsAGuestPage:
         page = _FakePage(url="https://elearning.example.invalid/2627/my/")
         assert api_mod.pull.is_logged_in(page) is True
         assert api_mod._session_page_ok(page) is True
+
+
+class TestWindowActionToggleAndDrag:
+    """pywebview's `window.maximized` is a static init flag and never flips after `maximize()`."""
+
+    def test_toggle_maximize_restores_even_when_window_maximized_attr_is_static_false(self, api):
+        calls = []
+
+        class _StaticMaxWindow:
+            maximized = False   # mirrors real webview.Window.__init__
+
+            def maximize(self):
+                calls.append("maximize")
+
+            def restore(self):
+                calls.append("restore")
+
+        api._window = _StaticMaxWindow()
+        r1 = api.window_action({"action": "toggle_maximize"})
+        r2 = api.window_action({"action": "toggle_maximize"})
+        assert r1["ok"] is True and r1["maximized"] is True
+        assert r2["ok"] is True and r2["maximized"] is False
+        assert calls == ["maximize", "restore"]
+
+    def test_drag_start_is_allowed_action(self, api):
+        res = api.window_action({"action": "drag_start"})
+        assert res["ok"] is True and res["action"] == "drag_start"

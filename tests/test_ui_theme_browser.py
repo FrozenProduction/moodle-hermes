@@ -85,6 +85,7 @@ SEED = """(payload) => {
         preview: () => ({ok: true}),
         sync: () => ({ok: true}),
         cancel: () => ({ok: true}),
+        window_action: () => ({ok: true, maximized: false}),
         quit: () => ({ok: true}),
     };
     Object.assign(window.pywebview.api, fixed);

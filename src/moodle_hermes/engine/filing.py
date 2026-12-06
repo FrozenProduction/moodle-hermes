@@ -47,6 +47,8 @@ INDEX_NAMES = {"00-LINKS.md": "00-LINKS.md", "01-TEXTOS.md": "00-TEXTOS.md"}
 SPECIAL_DOCS: dict = {}
 DEST_OVERRIDES: list = []
 NOT_WORTH: tuple[str, ...] = ()
+IGNORE_COURSES: tuple[str, ...] = ()
+SKIP_OWN_SUBMISSIONS: bool = False
 EXTRA_ROOTS: tuple[str, ...] = ()
 INDEX_ROOTS: list[Path] = []
 _configured = False
@@ -56,7 +58,7 @@ def configure(*, cfg: dict | None = None, uni_root: Path | str | None = None,
               dry: bool = False, today: str | None = None) -> dict:
     """Bind the filer to a config and a uni root. Idempotent; called once before any work."""
     global UNI, STAGING, DROP_DIR, SYNC_JSON, FILE_LAST_JSON, SPECIAL_DOCS, DEST_OVERRIDES
-    global NOT_WORTH, EXTRA_ROOTS, INDEX_ROOTS, TODAY, DRY, _configured
+    global NOT_WORTH, IGNORE_COURSES, SKIP_OWN_SUBMISSIONS, EXTRA_ROOTS, INDEX_ROOTS, TODAY, DRY, _configured
 
     from .. import config as _config
 
@@ -74,6 +76,8 @@ def configure(*, cfg: dict | None = None, uni_root: Path | str | None = None,
 
     sync = cfg.get("sync") or {}
     NOT_WORTH = tuple(sync.get("skip_url_patterns") or [])
+    IGNORE_COURSES = tuple(sync.get("ignore_courses") or [])
+    SKIP_OWN_SUBMISSIONS = bool(sync.get("skip_own_submissions", False))
     EXTRA_ROOTS = tuple(sync.get("extra_md5_roots") or [])
     filing = cfg.get("filing") or {}
     DEST_OVERRIDES = list(filing.get("dest_overrides") or [])
@@ -159,6 +163,17 @@ def free_path(folder: Path, name: str) -> Path:
     return folder / f"{stem}__{n}{ext}"
 
 
+def _index_content_digest(path: Path) -> str:
+    """Hash a generated index ignoring its volatile extraction-timestamp line and trailing spaces."""
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    cleaned = [
+        line.rstrip()
+        for line in lines
+        if not re.match(r"^(?:Texto extra[ií]do|Updated)\s+\d{4}-\d{2}-\d{2}", line)
+    ]
+    return hashlib.md5("\n".join(cleaned).encode("utf-8")).hexdigest()
+
+
 def archive_snapshot(target: Path) -> Path:
     """Keep the dump being replaced, dated by the extraction time INSIDE the file.
 
@@ -214,11 +229,31 @@ def main(argv: list[str] | None = None) -> int:
     report: list[dict] = []
     for course_dir in sorted(p for p in STAGING.iterdir() if p.is_dir()):
         course = course_dir.name
+        if any(pull._norm(ig) in pull._norm(course) for ig in IGNORE_COURSES if ig.strip()):
+            print(f"--- {course}\n    ignored (ignore_courses) - left untouched\n")
+            continue
         rel_dir = str(course_dir.relative_to(UNI)).replace("\\", "/")
-        class_name = (routes.get(rel_dir) or _override_for(course)
-                      or pull.class_folder(course))
-        dest = UNI / "classes" / class_name / "moodle" if class_name else None
-        special = SPECIAL_DOCS.get(course, {})
+        override = _override_for(course)
+        if override:
+            try:
+                if "/" in override:
+                    dest = resolve_relative(UNI, override)
+                else:
+                    dest = UNI / "classes" / override / "moodle"
+            except Exception as exc:
+                print(f"  ! ignored dest_override {override!r}: {exc}")
+                dest = None
+        else:
+            class_name = routes.get(rel_dir) or pull.class_folder(course)
+            dest = UNI / "classes" / class_name / "moodle" if class_name else None
+        special = SPECIAL_DOCS.get(course)
+        if special is None:
+            norm_course = pull._norm(course)
+            special = next(
+                (docs for key, docs in SPECIAL_DOCS.items()
+                 if key and norm_course.startswith(pull._norm(key))),
+                {},
+            )
         counts = {"filed": 0, "revised": 0, "dropped": 0, "index": 0, "waiting": 0}
         print(f"--- {course}")
 
@@ -251,7 +286,7 @@ def main(argv: list[str] | None = None) -> int:
                 # old copy is archived under the date it was made (audit 18/11/2026).
                 # A dry run touches nothing, and an identical dump has nothing worth keeping.
                 archived = None
-                if target.exists() and not DRY and md5(target) != md5(src):
+                if target.exists() and not DRY and _index_content_digest(target) != _index_content_digest(src):
                     archived = archive_snapshot(target)
                 rows = move(src, target)
                 report += rows

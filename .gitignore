@@ -25,7 +25,8 @@ uni/
 .moodle-profile/
 .moodle-downloads/
 
-# Editor and OS noise
+# Editor, agent, and OS noise
+.hermes/
 .vscode/
 .idea/
 .DS_Store

@@ -51,7 +51,7 @@ function icon(name, className) {
 const ICONS = [
   "folder", "refresh", "check", "x", "alert", "wifi-off", "log-in", "log-out", "sliders",
   "arrow-right", "external", "file-text", "chevron-right", "chevron-down", "info", "inbox",
-  "download", "spinner", "clock", "plus", "minus", "trash", "sun", "moon",
+  "download", "spinner", "clock", "plus", "minus", "trash", "sun", "moon", "maximize", "restore",
 ];
 
 /* The icon masks live in app.css, one rule per name, generated there from this list. Nothing is
@@ -93,6 +93,7 @@ const S = {
 const POLL_MS = 400;
 const FIRST_RUN_KEY = "mh.firstRunDone";
 const THEME_KEY = "mh.theme";
+const SELECTED_KEY = "mh.selectedCourses";
 
 /* ------------------------------------------------------------------ theme */
 /* Light/dark is PURE UI STATE and nothing else: it never crosses the bridge, never touches
@@ -234,6 +235,13 @@ function setView(name) {
   $("main").scrollTop = 0;
 }
 
+function syncNavState() {
+  const step3 = $("step-3");
+  if (step3) step3.disabled = S.step < 3 && !canGo(3);
+  const forward = $("btn-forward");
+  if (forward && S.step < 3) forward.disabled = !canGo(S.step + 1);
+}
+
 /* Views that are not an action: nothing is running, so the footer must not imply that it is. */
 const STATUSLESS_VIEWS = ["session-expired", "offline", "no-browser", "uni-missing",
                           "layout-changed", "first-run"];
@@ -258,6 +266,7 @@ function setStep(n) {
     show(forward, n < 3);
     text($("btn-forward-label"), n === 1 ? STR.app.proceedToCourses : STR.app.proceedToPreview);
   }
+  syncNavState();
 }
 
 function setStatus(message, kind) {
@@ -425,13 +434,26 @@ function renderCourses(state) {
     box.dataset.signature = signature;
   }
 
-  // Selection survives a re-render; a course that vanished is dropped from the set.
+  // Selection survives a re-render; restore saved selection once on initial load.
   const known = new Set(courses.map((course) => courseId(course)));
+  if (!S.selectionLoaded && courses.length) {
+    S.selectionLoaded = true;
+    try {
+      const saved = JSON.parse(localStorage.getItem(SELECTED_KEY) || "[]");
+      if (Array.isArray(saved) && S.selected.size === 0) {
+        for (const id of saved) {
+          const norm = courseId(id);
+          if (known.has(norm)) S.selected.add(norm);
+        }
+      }
+    } catch (err) {}
+  }
   for (const id of [...S.selected]) if (!known.has(courseId(id))) S.selected.delete(id);
   for (const chip of box.children) {
     chip.setAttribute("aria-pressed", S.selected.has(courseId(chip.dataset.courseId)) ? "true" : "false");
   }
   renderSelectionCount(courses);
+  syncNavState();
 }
 
 /* ONE definition of a course id, used everywhere: the chip, the Set, and the payload. A number
@@ -450,23 +472,35 @@ function renderSelectionCount(courses) {
 
 /* Select all / none, and the click on one chip. All three write the Set AND the chips through the
  * same normalised id, so `aria-pressed` and `"N de M selecionadas"` are two readings of one fact. */
+function saveSelected() {
+  try {
+    localStorage.setItem(SELECTED_KEY, JSON.stringify([...S.selected]));
+  } catch (err) {}
+}
+
 function setAllSelected(on) {
+  S.selectionLoaded = true;
   S.selected.clear();
   for (const chip of document.querySelectorAll(".chip")) {
     const id = courseId(chip.dataset.courseId);
     if (on && id) S.selected.add(id);
     chip.setAttribute("aria-pressed", on && id ? "true" : "false");
   }
+  saveSelected();
   renderSelectionCount((S.state && S.state.courses) || []);
+  syncNavState();
 }
 
 function toggleCourse(chip) {
+  S.selectionLoaded = true;
   const id = courseId(chip.dataset.courseId);
   if (!id) return;
   if (S.selected.has(id)) S.selected.delete(id);
   else S.selected.add(id);
   chip.setAttribute("aria-pressed", S.selected.has(id) ? "true" : "false");
+  saveSelected();
   renderSelectionCount((S.state && S.state.courses) || []);
+  syncNavState();
 }
 
 function renderRun(state) {
@@ -479,7 +513,8 @@ function renderRun(state) {
   $("p-run").disabled = busy;
   $("p-cancel").disabled = !busy;
 
-  if (run.phase === "done") {
+  const hasSyncTotals = Boolean(state.last_run && state.last_run.totals);
+  if (run.phase === "done" && (hasSyncTotals || preview)) {
     show($("p-done-card"), true);
     show($("p-error"), false);
     show($("p-cancelled"), false);
@@ -493,7 +528,7 @@ function renderRun(state) {
     show($("p-error"), true);
     text($("p-error-text"), errorMessage(run.error));
   } else {
-    show($("p-done-card"), run.phase === "done");
+    show($("p-done-card"), false);
     show($("p-error"), false);
     show($("p-cancelled"), false);
   }
@@ -554,6 +589,7 @@ function renderPreview(preview) {
     body.append(tr);
   }
   show($("p-empty"), rows.length === 0);
+  if (rows.length === 0) text($("p-empty"), STR.preview.empty);
   const truncated = $("p-truncated");
   const over = rows.length >= 500;
   show(truncated, over);
@@ -711,7 +747,8 @@ async function tick() {
   } else if (run.phase === "error") {
     setStatus(STR.error.heading, "error");
     show($("p-progress-card"), false);
-    handleError({ code: "E_RUN", message: errorMessage(run.error) });
+    const code = run.error === "sem-sessao" ? "E_SESSION" : (run.error === "offline" ? "E_OFFLINE" : "E_RUN");
+    handleError({ code, message: errorMessage(run.error) });
   } else {
     show($("p-progress-card"), false);
   }
@@ -866,6 +903,7 @@ function renderSettings() {
   $("s-delay").value = String(sync.delay_s == null ? 0.3 : sync.delay_s);
   text($("s-delay-value"), fill(STR.settings.sync.delayValue, { seconds: $("s-delay").value }));
   $("s-auto-file").checked = Boolean(sync.auto_file);
+  $("s-skip-own").checked = Boolean(sync.skip_own_submissions);
 
   // Academic year: the select carries "auto"; the text box carries a concrete year like 2627.
   // Two controls because "auto" is not a number and a free-text field is where people type 2026.
@@ -1067,6 +1105,7 @@ function collectSettings() {
     sync: {
       delay_s: Number($("s-delay").value),
       auto_file: $("s-auto-file").checked,
+      skip_own_submissions: $("s-skip-own").checked,
       skip_url_patterns: skip,
     },
     year: year || (draft.year || "auto"),
@@ -1114,6 +1153,38 @@ function wire() {
 
   $("btn-settings").addEventListener("click", () => openSettings());
   $("btn-theme").addEventListener("click", toggleTheme);
+  function syncMaxButton(isMax) {
+    const iconNode = $("win-max-icon");
+    if (iconNode) iconNode.setAttribute("data-icon", isMax ? "restore" : "maximize");
+    const btn = $("win-max");
+    if (btn) {
+      const label = isMax ? STR.app.restore : STR.app.maximize;
+      btn.title = label;
+      btn.setAttribute("aria-label", label);
+    }
+  }
+  async function toggleMaximize() {
+    const res = await call("window_action", { action: "toggle_maximize" });
+    if (res.ok) syncMaxButton(Boolean(res.maximized));
+  }
+  $("win-min").addEventListener("click", () => call("window_action", { action: "minimize" }));
+  $("win-max").addEventListener("click", toggleMaximize);
+  $("win-close").addEventListener("click", () => call("quit"));
+  $("titlebar-drag").addEventListener("mousedown", (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    if (event.detail === 2) toggleMaximize();
+    else if (event.detail === 1) call("window_action", { action: "drag_start" });
+  });
+  window.addEventListener("resize", () => {
+    const looksMax = window.outerWidth >= screen.availWidth && window.outerHeight >= screen.availHeight;
+    syncMaxButton(looksMax);
+  });
+  document.addEventListener("mousedown", (event) => {
+    if (event.button !== 0) return;
+    const edge = event.target.closest && event.target.closest("[data-resize]");
+    if (edge) call("window_action", { action: "resize_start", edge: edge.dataset.resize });
+  });
   $("settings-close").addEventListener("click", closeSettings);
   $("settings-cancel").addEventListener("click", closeSettings);
   $("settings-save").addEventListener("click", saveSettings);

@@ -178,7 +178,7 @@ class TestIcons:
         """The 24 UI icons. logo.svg is excluded: it is the brand mark on a 256 grid, copied
         from assets/brand/logo.svg and used as a CSS mask, so it has no colour of its own."""
         paths = sorted((UI / "icons").glob("*.svg"))
-        assert len(paths) == 25, [p.name for p in paths]
+        assert len(paths) == 27, [p.name for p in paths]
         for path in paths:
             if path.name == "logo.svg":
                 continue
@@ -273,10 +273,15 @@ class TestLayoutRegressions:
     """
 
     def test_the_app_places_every_region_in_a_named_row(self, css):
-        """The nav is `display: none` off the step views. With auto-flow the drawer slid up into
-        the `1fr` row and stretched to 270 px, drawing an empty band above the footer."""
-        for region in ("\\.topbar", "nav", "\\.body", "\\.drawer", "\\.footer"):
-            assert re.search(r"\.app > " + region + r"\s*\{\s*grid-row:\s*[1-5];", css), region
+        """With auto-flow the drawer slid up into the `1fr` row and stretched to 270 px."""
+        for region in ("\\.topbar", "\\.body", "\\.drawer", "\\.footer"):
+            assert re.search(r"\.app > " + region + r"\s*\{\s*grid-row:\s*[1-4];", css), region
+
+    def test_no_duplicate_brand_title_and_custom_window_controls_exist(self, html, js):
+        assert 'class="brand__name"' not in html
+        for wid in ("win-min", "win-max", "win-close"):
+            assert f'id="{wid}"' in html
+            assert f'$("{wid}")' in js
 
     def test_the_closed_drawer_track_cannot_grow(self, css):
         """`0fr` has an automatic MINIMUM: the log's own 9rem kept the closed row 144 px tall."""
@@ -421,7 +426,10 @@ class TestThemeToggle:
         assert group, "the two quiet controls need a group to set their inner gap"
         assert "gap: 4px" in group.group(1), group.group(1)
         assert topbar.count('<div class="topbar__actions">') == 1
-        assert '<div class="topbar__spacer"></div>' in topbar
+        # The spacer is also the title bar's drag handle: with `frameless=True` it is the only
+        # region left of the window controls that the user can drag the window by.
+        assert re.search(r'<div class="topbar__spacer" id="titlebar-drag">'
+                         r'</div>', topbar), topbar
 
     def test_a_renaming_button_does_not_claim_a_pressed_state(self, js):
         """A toggle whose NAME changes must not also set aria-pressed: the two would disagree."""

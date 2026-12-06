@@ -105,3 +105,21 @@ def test_special_doc_dest_cannot_escape_the_root(uni: Path, cfg: dict, capsys):
 
     assert "ignored filing rule" in out, out
     assert not (uni.parent / "escaped.md").exists()
+
+
+def test_ignore_courses_and_dest_override_outside_classes(uni: Path, cfg: dict):
+    ignored = uni / "_INBOX" / "_MOODLE" / "Etica Publica"
+    ignored.mkdir(parents=True)
+    (ignored / "doc.pdf").write_bytes(b"ignore-me")
+
+    estagio = uni / "_INBOX" / "_MOODLE" / "Estágio (ESI (BCL))"
+    estagio.mkdir(parents=True)
+    (estagio / "00-LINKS.md").write_text("# Estágio\n\nUpdated 2026-12-06T12:00 - from u\n", encoding="utf-8")
+
+    cfg["sync"]["ignore_courses"] = ["etica publica"]
+    cfg["filing"]["dest_overrides"] = [{"match": "Estágio", "dest": "estagio/moodle"}]
+    filing.configure(cfg=cfg, uni_root=uni, today="2026-12-06")
+    assert filing.main([]) == 0
+
+    assert (ignored / "doc.pdf").exists()
+    assert (uni / "estagio" / "moodle" / "00-LINKS.md").exists()

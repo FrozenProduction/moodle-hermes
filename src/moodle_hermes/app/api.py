@@ -219,7 +219,10 @@ class Api:
 
     # Documents the surface for a reader and for the test that asserts it never grows a generic verb.
     METHODS = ("get_state", "save_settings", "pick_folder", "login", "sign_out", "list_courses",
-               "preview", "sync", "cancel", "poll", "open_folder", "report", "quit")
+               "preview", "sync", "cancel", "poll", "open_folder", "report", "window_action",
+               "quit")
+    WINDOW_ACTIONS = ("minimize", "toggle_maximize", "drag_start", "resize_start")
+    RESIZE_EDGES = ("n", "s", "e", "w", "ne", "nw", "se", "sw")
 
     # -- WHAT PYTHON MUST NOT SEE, AND WHY IT IS NOT PARANOIA ------------------------------------
     # pywebview's `util.generate_js_object` walks `dir(js_api)` and RECURSES into every public
@@ -255,6 +258,7 @@ class Api:
         self._runner = runner or self._default_runner
         self._confirm = confirm
         self._window = window
+        self._maximized = False
 
         # Run state, guarded by one lock. The page polls it; the worker writes it.
         self._lock = threading.RLock()
@@ -430,7 +434,7 @@ class Api:
             "year": self._cfg.get("year", "auto"),
             "browser": dict(self._cfg.get("browser") or {}),
             "sync": {k: v for k, v in (self._cfg.get("sync") or {}).items()
-                     if k in ("delay_s", "auto_file", "skip_url_patterns")},
+                     if k in ("delay_s", "auto_file", "skip_own_submissions", "skip_url_patterns")},
             "moodle": {"base_url": (self._cfg.get("moodle") or {}).get("base_url", "")},
         }
 
@@ -490,6 +494,10 @@ class Api:
                 if not isinstance(sync["auto_file"], bool):
                     return _err(E_BAD_ARGS, "Arrumar nas UCs tem de ser verdadeiro ou falso.")
                 candidate["sync"]["auto_file"] = sync["auto_file"]
+            if "skip_own_submissions" in sync:
+                if not isinstance(sync["skip_own_submissions"], bool):
+                    return _err(E_BAD_ARGS, "Ignorar as minhas entregas tem de ser verdadeiro ou falso.")
+                candidate["sync"]["skip_own_submissions"] = sync["skip_own_submissions"]
             if "skip_url_patterns" in sync:
                 patterns = sync["skip_url_patterns"]
                 if not isinstance(patterns, list) or not all(isinstance(p, str) for p in patterns):
@@ -741,7 +749,13 @@ class Api:
         kwargs.setdefault("non_interactive", True)
         kwargs["cookies"] = self._cookies()
         kwargs["on_session"] = self._remember
+        kwargs.setdefault("on_progress", self._on_progress)
+        kwargs.setdefault("on_log", self._append_log)
         return self._runner(**kwargs)
+
+    def _on_progress(self, course: str, done: int, total: int) -> None:
+        with self._lock:
+            self._progress[str(course)] = {"done": int(done), "total": int(total)}
 
     def _remember(self, cookies) -> None:
         """The engine reports the cookies of a run that ended signed in; hold them for next time."""
@@ -1076,6 +1090,117 @@ class Api:
             os.startfile(str(path))                     # type: ignore[attr-defined]
             return
         webbrowser.open(path.as_uri())
+
+    # -- window --------------------------------------------------------------------------------
+    def window_action(self, payload: Any = None) -> dict:
+        """Control the frameless window: minimize, toggle_maximize, or resize_start."""
+        if not isinstance(payload, dict):
+            return _err(E_BAD_ARGS, "Pedido de janela inválido.")
+        action = payload.get("action")
+        if action not in self.WINDOW_ACTIONS:
+            return _err(E_BAD_ARGS, "Ação de janela desconhecida.")
+        window = self._window
+        if action == "minimize":
+            if window is not None:
+                try:
+                    window.minimize()
+                except Exception:
+                    pass
+            return _ok(action="minimize")
+        if action == "toggle_maximize":
+            native_max = self._is_window_maximized(window) if window is not None else None
+            is_max = self._maximized if native_max is None else native_max
+            if window is not None:
+                try:
+                    if is_max:
+                        window.restore()
+                    else:
+                        window.maximize()
+                except Exception:
+                    pass
+            self._maximized = not is_max
+            return _ok(action="toggle_maximize", maximized=self._maximized)
+        if action == "drag_start":
+            if window is not None and os.name == "nt":
+                self._win32_nc_action(window, 2)        # HTCAPTION: native drag + Aero Snap
+            return _ok(action="drag_start")
+        edge = payload.get("edge")
+        if edge not in self.RESIZE_EDGES:
+            return _err(E_BAD_ARGS, "Margem de redimensionamento inválida.")
+        if window is not None and os.name == "nt":
+            self._win32_start_resize(window, edge)
+        return _ok(action="resize_start", edge=edge)
+
+    @staticmethod
+    def _win32_hwnd(window: Any) -> int | None:
+        native = getattr(window, "native", None)
+        handle = getattr(native, "Handle", None)
+        if handle is None:
+            return None
+        try:
+            return int(handle.ToInt64())
+        except Exception:
+            return None
+
+    @classmethod
+    def _is_window_maximized(cls, window: Any) -> bool | None:
+        """Query the real Win32 maximized state. `window.maximized` in pywebview is only the
+        initial constructor flag and never updates after `maximize()` / `restore()`."""
+        if os.name != "nt":
+            return None
+        hwnd = cls._win32_hwnd(window)
+        if hwnd is None:
+            return None
+        try:
+            import ctypes
+            return bool(ctypes.windll.user32.IsZoomed(hwnd))
+        except Exception:
+            return None
+
+    @classmethod
+    def _win32_nc_action(cls, window: Any, ht: int) -> None:
+        """Hand titlebar drag (HTCAPTION=2) or edge resize (HTLEFT..HTBOTTOMRIGHT) to Win32 DWM.
+
+        `js_api` calls run on a Python worker thread, not the WinForms UI thread that owns `hwnd`.
+        `ReleaseCapture()` only acts on the calling thread, so marshaling onto the UI thread via
+        `native.BeginInvoke(Action(...))` is required for Windows to release WebView2's mouse
+        capture and enter the native move/resize modal loop without blocking the JS bridge.
+        """
+        native = getattr(window, "native", None)
+        hwnd = cls._win32_hwnd(window)
+        if native is None or hwnd is None:
+            return
+        try:
+            import ctypes
+            from ctypes import wintypes
+            user32 = ctypes.windll.user32
+
+            def _run() -> None:
+                try:
+                    pt = wintypes.POINT()
+                    user32.GetCursorPos(ctypes.byref(pt))
+                    lparam = ((pt.y & 0xFFFF) << 16) | (pt.x & 0xFFFF)
+                    user32.ReleaseCapture()
+                    user32.SendMessageW(hwnd, 0x00A1, ht, lparam)
+                except Exception:
+                    pass
+
+            begin_invoke = getattr(native, "BeginInvoke", None)
+            if callable(begin_invoke):
+                from System import Action  # type: ignore[import-not-found]
+                begin_invoke(Action(_run))
+            else:
+                _run()
+        except Exception:
+            pass
+
+    @classmethod
+    def _win32_start_resize(cls, window: Any, edge: str) -> None:
+        """Hand edge-drag resizing back to native Windows DWM hit-testing."""
+        ht_map = {"w": 10, "e": 11, "n": 12, "nw": 13, "ne": 14, "s": 15, "sw": 16, "se": 17}
+        ht = ht_map.get(edge)
+        if ht:
+            cls._win32_nc_action(window, ht)
 
     # -- quit ----------------------------------------------------------------------------------
     def quit(self) -> dict:

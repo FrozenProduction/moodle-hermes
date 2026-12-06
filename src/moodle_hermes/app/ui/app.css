@@ -203,30 +203,37 @@ input, textarea, .selectable { user-select: text; }
 
 /* ------------------------------------------------------------------ app frame */
 .app {
+  position: relative;
   display: grid;
-  /* Five children: topbar, nav, main, drawer, footer. The `1fr` belongs to MAIN - with only three
-     tracks declared, the slack landed on the nav and opened a 218 px hole above the content. */
-  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+  /* Four children: integrated topbar (with inline nav), main, drawer, footer. */
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
   height: 100%;
   min-height: 0;
+  border: 1px solid var(--line);
 }
 
-/* PLACEMENT IS EXPLICIT, NOT AUTO-FLOW. The nav is `display: none` on a non-step view, so it stops
-   being a grid item and everything below it slid up one track: the DRAWER landed in the `1fr` row
-   and stretched to 270 px - a closed drawer drawing a tall empty band above the footer. Naming the
-   row for each region makes the layout independent of which children happen to be visible. */
+/* PLACEMENT IS EXPLICIT, NOT AUTO-FLOW. */
 .app > .topbar { grid-row: 1; }
-.app > nav { grid-row: 2; }
-.app > .body { grid-row: 3; }
-.app > .drawer { grid-row: 4; }
-.app > .footer { grid-row: 5; }
+.app > .body { grid-row: 2; }
+.app > .drawer { grid-row: 3; }
+.app > .footer { grid-row: 4; }
 
 .topbar {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 12px 16px 0;
-  min-height: 52px;
+  gap: 8px;
+  padding: 0 0 0 12px;
+  height: 40px;
+  min-height: 40px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  -webkit-app-region: drag;
+}
+
+.topbar__nav {
+  display: flex;
+  align-items: center;
+  -webkit-app-region: no-drag;
 }
 
 .brand {
@@ -236,8 +243,8 @@ input, textarea, .selectable { user-select: text; }
   min-width: 0;
 }
 .brand__mark {
-  width: 22px;
-  height: 22px;
+  width: 18px;
+  height: 18px;
   flex: 0 0 auto;
   background: var(--brand);
   /* The logo as a mask: one file, any colour, no second copy of the path. The copy in
@@ -245,44 +252,69 @@ input, textarea, .selectable { user-select: text; }
   -webkit-mask: url("icons/logo.svg") center / contain no-repeat;
   mask: url("icons/logo.svg") center / contain no-repeat;
 }
-.brand__name {
-  font-family: var(--font-heading);
-  font-size: 14px;
-  font-weight: 600;
-  letter-spacing: -.01em;
-  white-space: nowrap;
-}
-.brand__sub {
-  color: var(--ink-3);
-  font-size: 12px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+
+.topbar__spacer { flex: 1 1 auto; height: 100%; }
+
+.topbar__divider {
+  width: 1px;
+  height: 16px;
+  background: var(--line);
+  flex: 0 0 auto;
 }
 
-.topbar__spacer { flex: 1 1 auto; }
+.win-controls {
+  display: flex;
+  align-items: stretch;
+  height: 100%;
+  flex: 0 0 auto;
+  -webkit-app-region: no-drag;
+}
+.win-btn {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 100%;
+  border: 0;
+  background: none;
+  color: var(--ink-2);
+  cursor: pointer;
+  transition: background var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.win-btn .i { width: 12px; height: 12px; }
+.win-btn:hover { background: var(--surface-3); color: var(--ink); }
+.win-btn--close:hover { background: #C42B1C; color: #FFFFFF; }
+
+.resize-edge { position: fixed; z-index: 50; }
+.resize-edge--n { top: 0; left: 6px; right: 6px; height: 4px; cursor: n-resize; }
+.resize-edge--s { bottom: 0; left: 6px; right: 6px; height: 4px; cursor: s-resize; }
+.resize-edge--w { left: 0; top: 6px; bottom: 6px; width: 4px; cursor: w-resize; }
+.resize-edge--e { right: 0; top: 6px; bottom: 6px; width: 4px; cursor: e-resize; }
+.resize-edge--nw { top: 0; left: 0; width: 8px; height: 8px; cursor: nw-resize; }
+.resize-edge--ne { top: 0; right: 0; width: 8px; height: 8px; cursor: ne-resize; }
+.resize-edge--sw { bottom: 0; left: 0; width: 8px; height: 8px; cursor: sw-resize; }
+.resize-edge--se { bottom: 0; right: 0; width: 8px; height: 8px; cursor: se-resize; }
 
 /* ------------------------------------------------------------------ steps */
 .steps {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 8px 16px 8px;
+  gap: 2px;
+  padding: 0;
   list-style: none;
   margin: 0;
 }
 .step {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 10px 6px 8px;
+  gap: 6px;
+  padding: 4px 8px;
   border: 0;
   border-radius: var(--r);
   background: none;
   color: var(--ink-3);
   font-size: 12px;
   cursor: pointer;
-  min-height: var(--control-h);
+  height: 28px;
   transition: background var(--fast) var(--ease), color var(--fast) var(--ease);
 }
 .step:hover:not(:disabled) { background: var(--surface-3); color: var(--ink-2); }
@@ -318,12 +350,18 @@ input, textarea, .selectable { user-select: text; }
 .body {
   min-height: 0;
   overflow: auto;
-  padding: 8px 16px 16px;
+  padding: 16px 20px;
   display: flex;
   flex-direction: column;
   gap: 16px;
 }
 .body > * { flex: 0 0 auto; min-height: 0; }
+
+#view-step-1 > .card,
+#view-step-2 > .card {
+  width: min(920px, 100%);
+  margin: 0 auto;
+}
 
 /* Step 3 fills the space: table grows, the checkbox and sync button sit at the bottom. */
 #view-step-3 {
@@ -331,6 +369,8 @@ input, textarea, .selectable { user-select: text; }
   display: flex;
   flex-direction: column;
   min-height: 0;
+  width: min(1160px, 100%);
+  margin: 0 auto;
 }
 #view-step-3 > .stack { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 #view-step-3 > .stack > .card:first-child { flex: 1 1 auto; min-height: 0; display: flex;
@@ -456,7 +496,7 @@ input, textarea, .selectable { user-select: text; }
  * «Definições» read as two unrelated buttons. A 4 px gap keeps their hover washes visually
  * separate while making the pair read as one cluster - and it is a real gap, not a negative margin
  * borrowed back from the parent. */
-.topbar__actions { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+.topbar__actions { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; -webkit-app-region: no-drag; }
 
 .btn__icon { width: 16px; height: 16px; flex: 0 0 auto; }
 
@@ -926,6 +966,8 @@ input, textarea, .selectable { user-select: text; }
 .i[data-icon="trash"] { --i: url("icons/trash.svg"); }
 .i[data-icon="sun"] { --i: url("icons/sun.svg"); }
 .i[data-icon="moon"] { --i: url("icons/moon.svg"); }
+.i[data-icon="maximize"] { --i: url("icons/maximize.svg"); }
+.i[data-icon="restore"] { --i: url("icons/restore.svg"); }
 
 /* ------------------------------------------------------------------ utilities */
 .row { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -977,12 +1019,25 @@ input, textarea, .selectable { user-select: text; }
 .i--lg { width: 18px; height: 18px; }
 .i--ok { color: var(--ok); }
 
-/* The theme toggle's glyph. `--accent` in both modes, and measured on its own surface: 5.4:1 in
-   light, 5.9:1 in dark. The button already carries a name, so the icon is decoration and is
-   `aria-hidden`; the colour is what says "this is the control you are looking for" without a
-   second label in the topbar. */
-#btn-theme .i { color: var(--accent); }
-#btn-theme:hover .i { color: var(--accent-hover); }
+input[type="radio"] { accent-color: var(--accent); }
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: var(--line-strong);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover { background: var(--ink-3); border: 2px solid transparent; background-clip: content-box; }
+
+/* Theme toggle glyph: calm neutral ink so it sits quietly beside Definições. */
+#btn-theme .i { color: var(--ink-2); }
+#btn-theme:hover .i { color: var(--ink); }
 
 .spin { animation: spin 900ms linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }

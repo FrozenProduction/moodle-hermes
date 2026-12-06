@@ -39,6 +39,7 @@ DEFAULT: dict = {
     "sync": {
         "delay_s": 0.3,
         "auto_file": False,
+        "skip_own_submissions": False,
         # URLs matching any of these are recorded as links and never downloaded (installers,
         # exam-lockdown bundles, anything you never want on disk). Empty means "download all".
         "skip_url_patterns": [],
@@ -132,6 +133,8 @@ def _check(cfg: dict) -> list[str]:
         bad.append("sync.delay_s must be a number between 0 and 10")
     if not isinstance(sync.get("auto_file", False), bool):
         bad.append("sync.auto_file must be true or false")
+    if not isinstance(sync.get("skip_own_submissions", False), bool):
+        bad.append("sync.skip_own_submissions must be true or false")
     for key in ("skip_url_patterns", "extra_md5_roots", "ignore_courses"):
         if not _is_str_list(sync.get(key)):
             bad.append(f"sync.{key} must be a list of strings")

@@ -212,13 +212,18 @@ class TestArchiveSnapshot:
         assert (dest / "_source" / "snapshots" / "2026-11-27-00-TEXTOS.md").exists()
 
     def test_links_md_is_archived_too(self, uni: Path, cfg: dict):
+        # The two dumps must differ in CONTENT, not only in their "Updated" header: an index whose
+        # only change is the extraction timestamp is deliberately not archived (`_index_content_digest`
+        # strips that line), so a header-only difference would pin the opposite behaviour.
         dest = self._filed_course(uni)
-        (dest / "00-LINKS.md").write_text("# UC\n\nUpdated 2026-11-10T09:00 - from u\n",
-                                          encoding="utf-8")
+        (dest / "00-LINKS.md").write_text(
+            "# UC\n\nUpdated 2026-11-10T09:00 - from u\n\n| Aula | Link |\n|---|---|\n| T1 | old |\n",
+            encoding="utf-8")
         staged = uni / "_INBOX" / "_MOODLE" / "UC (ABC (DEG))"
         staged.mkdir(parents=True)
-        (staged / "00-LINKS.md").write_text("# UC\n\nUpdated 2026-11-24T09:00 - from u\n",
-                                            encoding="utf-8")
+        (staged / "00-LINKS.md").write_text(
+            "# UC\n\nUpdated 2026-11-24T09:00 - from u\n\n| Aula | Link |\n|---|---|\n| T2 | new |\n",
+            encoding="utf-8")
         filing.configure(cfg=cfg, uni_root=uni, today="2026-11-27")
 
         assert filing.main([]) == 0

@@ -106,6 +106,7 @@ UNI: Path = Path(".")                     # uni root, set by configure()
 STAGING: Path = Path("_INBOX/_MOODLE")
 SYNC_JSON: Path = Path(".hermes/moodle-sync.json")
 CACHE_JSON: Path = Path(".hermes/moodle-cache.json")
+MD5_CACHE_JSON: Path = Path(".hermes/moodle-md5-cache.json")
 COURSES_JSON: Path = Path(".hermes/moodle-courses.json")
 DOWNLOADS: Path = Path(".moodle-downloads")
 PROFILE: Path = Path(".moodle-profile")
@@ -114,6 +115,7 @@ CLASSES: dict[str, str] = {}
 IDP_HOSTS: tuple[str, ...] = ()
 IGNORE_COURSES: tuple[str, ...] = ()
 NOT_WORTH_URL: tuple[str, ...] = ()
+SKIP_OWN_SUBMISSIONS: bool = False
 EXTRA_MD5_ROOTS: tuple[str, ...] = ()
 BROWSER_EXECUTABLE: str | None = None
 SESSION_MODE: str = "persistent"
@@ -278,8 +280,8 @@ def configure(*, cfg: dict | None = None, uni_root: Path | str | None = None,
     Called by the CLI and by the app before anything else. Returns the values it bound, so a
     caller can log "where" without re-deriving them.
     """
-    global UNI, STAGING, SYNC_JSON, CACHE_JSON, COURSES_JSON, DOWNLOADS, PROFILE
-    global MOODLE, CLASSES, IDP_HOSTS, IGNORE_COURSES, NOT_WORTH_URL, EXTRA_MD5_ROOTS
+    global UNI, STAGING, SYNC_JSON, CACHE_JSON, MD5_CACHE_JSON, COURSES_JSON, DOWNLOADS, PROFILE
+    global MOODLE, CLASSES, IDP_HOSTS, IGNORE_COURSES, NOT_WORTH_URL, SKIP_OWN_SUBMISSIONS, EXTRA_MD5_ROOTS
     global BROWSER_EXECUTABLE, SESSION_MODE, DELAY_S, CANCEL, _browser_paths, _configured
     global OWN_HOSTS
 
@@ -291,6 +293,7 @@ def configure(*, cfg: dict | None = None, uni_root: Path | str | None = None,
     STAGING = paths.staging
     SYNC_JSON = paths.sync_json
     CACHE_JSON = paths.cache_json
+    MD5_CACHE_JSON = paths.hermes / "moodle-md5-cache.json"
     COURSES_JSON = paths.courses_json
     DOWNLOADS = paths.downloads
     # The profile is the cookie jar, and it belongs to the app, never to the tree being synced.
@@ -306,6 +309,7 @@ def configure(*, cfg: dict | None = None, uni_root: Path | str | None = None,
 
     sync = cfg.get("sync") or {}
     NOT_WORTH_URL = tuple(sync.get("skip_url_patterns") or [])
+    SKIP_OWN_SUBMISSIONS = bool(sync.get("skip_own_submissions", False))
     IGNORE_COURSES = tuple(sync.get("ignore_courses") or [])
     EXTRA_MD5_ROOTS = tuple(sync.get("extra_md5_roots") or [])
     DELAY_S = float(sync.get("delay_s", 0.3))
@@ -1132,7 +1136,25 @@ def md5_file(path, chunk=1 << 20):
 MACHINERY_DIRS = {"build", "m5out", "node_modules", "__pycache__", ".git", ".gradle", "_obsoleto"}
 
 
-def md5_index(root):
+def _load_md5_cache() -> dict[str, list]:
+    try:
+        data = json.loads(MD5_CACHE_JSON.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_md5_cache(cache: dict[str, list]) -> None:
+    try:
+        MD5_CACHE_JSON.parent.mkdir(parents=True, exist_ok=True)
+        tmp = MD5_CACHE_JSON.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, MD5_CACHE_JSON)
+    except Exception:
+        pass
+
+
+def md5_index(root, cache: dict[str, list] | None = None):
     """md5 -> path for every file already kept anywhere under this class folder."""
     idx = {}
     if not root.exists():
@@ -1149,7 +1171,19 @@ def md5_index(root):
         for fn in filenames:
             p = Path(dirpath) / fn
             try:
-                idx.setdefault(md5_file(p), p)
+                if cache is not None:
+                    st = p.stat()
+                    key = rel(p)
+                    hit = cache.get(key)
+                    if (isinstance(hit, list) and len(hit) == 3
+                            and hit[0] == st.st_size and hit[1] == st.st_mtime_ns and hit[2]):
+                        idx.setdefault(hit[2], p)
+                        continue
+                    digest = md5_file(p)
+                    cache[key] = [st.st_size, st.st_mtime_ns, digest]
+                    idx.setdefault(digest, p)
+                else:
+                    idx.setdefault(md5_file(p), p)
             except OSError:
                 continue
     return idx
@@ -1209,8 +1243,18 @@ def url_name(url):
 SECTIONS_JS = r"""([ownHosts]) => Array.from(document.querySelectorAll('li.section')).map((s, i) => {
   const h = s.querySelector('.sectionname, h3, .section-title');
   const name = ((h && h.innerText) || '').trim().split('\n')[0].slice(0, 80);
-  const mods = Array.from(s.querySelectorAll('a[href*="/mod/"]'))
-    .map(a => a.href).filter(u => /\/mod\/[a-z]+\/view\.php/.test(u));
+  const mods = [], modTitles = {};
+  s.querySelectorAll('a[href*="/mod/"]').forEach(a => {
+    const u = a.href;
+    if (!/\/mod\/[a-z]+\/view\.php/.test(u)) return;
+    mods.push(u);
+    if (!modTitles[u]) {
+      const clone = a.cloneNode(true);
+      clone.querySelectorAll('.sr-only, .accesshide, .visually-hidden, [class*="sr-only"]').forEach(n => n.remove());
+      const t = (clone.innerText || clone.textContent || '').trim().split('\n')[0].slice(0, 120);
+      if (t) modTitles[u] = t;
+    }
+  });
   const links = [];
   s.querySelectorAll('a[href^="http"]').forEach(a => {
     const u = a.href;
@@ -1218,9 +1262,99 @@ SECTIONS_JS = r"""([ownHosts]) => Array.from(document.querySelectorAll('li.secti
     if (ownHosts.some(h => u.indexOf(h) !== -1)) return;   // our own Moodle/IdP: navigation, not material
     links.push({url: u.slice(0, 500), label: (a.innerText || '').trim().split('\n')[0].slice(0, 90)});
   });
-  const text = (s.innerText || '').replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').trim().slice(0, 6000);
-  return {name: name.trim() || ('section-' + i), mods: mods, links: links, text: text};
+  const text = (s.innerText || '').replace(/\r/g, '').split('\n').map(l => l.trimEnd()).join('\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, 6000);
+  return {name: name.trim() || ('section-' + i), mods: mods, mod_titles: modTitles, links: links, text: text};
 })"""
+
+BATCH_RESOLVE_JS = r"""async ([urls, concurrency]) => {
+  const out = {};
+  let idx = 0;
+  const workers = Array.from({length: Math.min(concurrency || 5, urls.length)}, async () => {
+    while (idx < urls.length) {
+      const u = urls[idx++];
+      try {
+        if (new URL(u, document.baseURI).host !== location.host) { out[u] = {url: '', status: 0, ctype: ''}; continue; }
+      } catch (e) { out[u] = {url: '', status: 0, ctype: ''}; continue; }
+      const ac = new AbortController();
+      try {
+        const r = await fetch(u, {redirect: 'follow', credentials: 'include', signal: ac.signal});
+        out[u] = {url: r.url, status: r.status, ctype: (r.headers.get('content-type') || '').toLowerCase(), cd: (r.headers.get('content-disposition') || '')};
+        ac.abort();
+      } catch (e) { out[u] = {url: '', status: 0, ctype: ''}; }
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}"""
+
+BATCH_HEAD_JS = r"""async ([urls, concurrency]) => {
+  const out = {};
+  let idx = 0;
+  const workers = Array.from({length: Math.min(concurrency || 5, urls.length)}, async () => {
+    while (idx < urls.length) {
+      const u = urls[idx++];
+      try {
+        if (new URL(u, document.baseURI).host !== location.host) { out[u] = {status: 0}; continue; }
+        const r = await fetch(u, {method: 'HEAD', credentials: 'include'});
+        out[u] = r.ok ? {status: r.status, len: r.headers.get('content-length') || '', lm: r.headers.get('last-modified') || '', etag: r.headers.get('etag') || ''} : {status: r.status};
+      } catch (e) { out[u] = {status: 0}; }
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}"""
+
+FETCH_MOD_JS = r"""async ([urls, ownHosts, concurrency]) => {
+  const out = {};
+  let idx = 0;
+  const workers = Array.from({length: Math.min(concurrency || 4, urls.length)}, async () => {
+    while (idx < urls.length) {
+      const u = urls[idx++];
+      try {
+        if (new URL(u, document.baseURI).host !== location.host) { out[u] = {ok: false}; continue; }
+        const r = await fetch(u, {redirect: 'follow', credentials: 'include'});
+        const ctype = (r.headers.get('content-type') || '').toLowerCase();
+        if (!r.ok || !ctype.includes('text/html') || new URL(r.url).host !== location.host) {
+          out[u] = {ok: false}; continue;
+        }
+        const html = await r.text();
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        if ((doc.title || '').includes('Web Application Firewall')) { out[u] = {ok: false}; continue; }
+        const tEl = doc.querySelector('.page-header-headings h1, .page-header-headings, h1');
+        const title = ((tEl && tEl.textContent) || doc.title || '').trim().split('\n')[0].slice(0, 120);
+        const root = doc.querySelector('#region-main, [role="main"]') || doc.body;
+        const ext = [], seenExt = new Set();
+        const files = [], seenFiles = new Set();
+        if (root) {
+          root.querySelectorAll('a[href^="http"]').forEach(a => {
+            const h = a.getAttribute('href') || '';
+            if (!/^https?:/i.test(h) || h.indexOf('pluginfile.php') !== -1) return;
+            if (h.indexOf(location.host) !== -1 || ownHosts.some(x => h.indexOf(x) !== -1)) return;
+            if (!seenExt.has(h)) { seenExt.add(h); ext.push({url: h.slice(0, 500), label: (a.textContent || '').trim().split('\n')[0].slice(0, 90)}); }
+          });
+          root.querySelectorAll('a[href],img[src],source[src],object[data],embed[src],iframe[src]').forEach(el => {
+            const v = el.getAttribute('href') || el.getAttribute('src') || el.getAttribute('data') || '';
+            if (v.indexOf('pluginfile.php') === -1 || v.indexOf('/user/icon/') !== -1) return;
+            try {
+              const abs = new URL(v, r.url).href;
+              if (!seenFiles.has(abs)) { seenFiles.add(abs); files.push(abs); }
+            } catch (e) {}
+          });
+        }
+        const textRoot = doc.querySelector('#page-content, #region-main, [role="main"]') || doc.body;
+        let text = '';
+        if (textRoot) {
+          const clone = textRoot.cloneNode(true);
+          clone.querySelectorAll('[data-region="courseindex"], .courseindex, .drawer, #nav-drawer, nav, .breadcrumb').forEach(n => n.remove());
+          text = (clone.textContent || '').replace(/\r/g, '').split('\n').map(l => l.trimEnd()).join('\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, 20000);
+        }
+        out[u] = {ok: true, title, text, ext, files};
+      } catch (e) { out[u] = {ok: false}; }
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}"""
 
 MODS_JS = r"""() => Array.from(document.querySelectorAll('a[href*="/mod/"]'))
   .map(a => a.href).filter(u => /\/mod\/[a-z]+\/view\.php/.test(u))"""
@@ -1263,7 +1397,7 @@ PAGE_TEXT_JS = r"""() => {
   // and none of the navigation furniture: the course index drawer, the block drawer, breadcrumbs
   r.querySelectorAll('[data-region="courseindex"], .courseindex, .drawer, #nav-drawer, nav, .breadcrumb')
     .forEach(n => { hidden.push([n, n.style.display]); n.style.display = 'none'; });
-  const t = (r.innerText || '').replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').trim();
+  const t = (r.innerText || '').replace(/\r/g, '').split('\n').map(l => l.trimEnd()).join('\n').replace(/\n{3,}/g, '\n\n').trim();
   hidden.forEach(([n, s]) => { n.style.display = s; });
   return t;
 }"""
@@ -1416,8 +1550,17 @@ def folder_name(text, n=70):
 
 
 def not_worth(url):
-    name = unquote((url or "").split("?")[0].rstrip("/").split("/")[-1])
-    return next((p for p in NOT_WORTH_URL if name.startswith(p)), "")
+    raw = url or ""
+    if SKIP_OWN_SUBMISSIONS and "/assignsubmission_file/" in raw:
+        return "assignsubmission_file"
+    name = unquote(raw.split("?")[0].rstrip("/").split("/")[-1])
+    for p in NOT_WORTH_URL:
+        if "/" in p:
+            if p in raw:
+                return p
+        elif name.startswith(p):
+            return p
+    return ""
 
 
 # one mark per action, so every line of the run reads the same
@@ -1542,8 +1685,33 @@ def fetch_via_browser(page, url, timeout_ms=None):
         target += ("&" if "?" in target else "?") + "forcedownload=1"
     if cancel_requested():
         raise Cancelled("cancelled before the download started")
-    from ..watchdog import DownloadWatchdog
+    from ..watchdog import DownloadWatchdog, ProgressWatcher
     stalled = {"hit": False}
+
+    def _snapshot_mtimes():
+        snap = {}
+        try:
+            for p in DOWNLOADS.iterdir():
+                if p.is_file():
+                    snap[p] = p.stat().st_mtime_ns
+        except OSError:
+            pass
+        return snap
+
+    before_files = _snapshot_mtimes()
+
+    def _active_download_path():
+        newest_p, newest_t = "", 0
+        try:
+            for p in DOWNLOADS.iterdir():
+                if not p.is_file():
+                    continue
+                mt = p.stat().st_mtime_ns
+                if mt > before_files.get(p, 0) and mt >= newest_t:
+                    newest_p, newest_t = str(p), mt
+        except OSError:
+            pass
+        return newest_p
 
     def on_stall():
         # The only thing that unblocks a stalled transfer: take the browser down below it.
@@ -1552,6 +1720,7 @@ def fetch_via_browser(page, url, timeout_ms=None):
         kill_tree(BROWSER_PIDS)
 
     watchdog = DownloadWatchdog(DOWNLOAD_TIMEOUT_MS / 1000.0, on_stall).start()
+    progress_watcher = ProgressWatcher(_active_download_path, watchdog).start()
     try:
         with page.expect_download(timeout=timeout_ms) as dl:
             try:
@@ -1579,6 +1748,7 @@ def fetch_via_browser(page, url, timeout_ms=None):
             return None, f"no progress for {DOWNLOAD_TIMEOUT_MS // 1000}s - transfer abandoned"
         return None, str(exc).splitlines()[0][:160]
     finally:
+        progress_watcher.stop()
         watchdog.stop()
 
 
@@ -1701,7 +1871,61 @@ def section_external_links(page):
     return out
 
 
-def grab(page, url, where, dry, section, label="", timeout_ms=None, cache=None, refresh=False):
+def _emit_log(on_log, msg: str) -> None:
+    print(msg)
+    if on_log is not None:
+        try:
+            on_log(msg)
+        except Exception:
+            pass
+
+
+def course_snapshot(page, limit=40000):
+    """Single-evaluate course read: returns (sections, course_page_text, ext_links, mod_titles)."""
+    try:
+        secs = page.evaluate(SECTIONS_JS, [OWN_HOSTS]) or []
+    except Exception:
+        secs = []
+    sections, seen_mods = [], set()
+    mod_titles = {}
+    parts = []
+    try:
+        s = (page.evaluate(SUMMARY_JS) or "").strip()
+    except Exception:
+        s = ""
+    if s:
+        parts.append(s)
+    ext_links, seen_links = [], set()
+    for sec in secs:
+        mods = []
+        for m in sec.get("mods") or []:
+            if m not in seen_mods:
+                seen_mods.add(m)
+                mods.append(m)
+        for m, title in (sec.get("mod_titles") or {}).items():
+            if title and m not in mod_titles:
+                mod_titles[m] = title
+        if mods:
+            sections.append((sec.get("name") or "section", mods))
+        t = (sec.get("text") or "").strip()
+        if t and t not in parts:
+            parts.append(t)
+        for link in sec.get("links") or []:
+            url = (link.get("url") or "").strip()
+            if url and url not in seen_links:
+                seen_links.add(url)
+                ext_links.append((sec.get("name") or "section", url, (link.get("label") or "")[:90]))
+    if not sections:
+        try:
+            mods = page.evaluate(MODS_JS) or []
+        except Exception:
+            mods = []
+        sections = [("course", mods)]
+    return sections, "\n\n".join(parts)[:limit], ext_links, mod_titles
+
+
+def grab(page, url, where, dry, section, label="", timeout_ms=None, cache=None, refresh=False,
+         prefetched_meta=None):
     """Fetch one pluginfile URL into the staging tree. Returns a record, never raises.
 
     where = {"dest": the folder for this course+section,
@@ -1718,7 +1942,8 @@ def grab(page, url, where, dry, section, label="", timeout_ms=None, cache=None, 
         return {"section": section, "url": key, "action": "skipped",
                 "name": unquote(url.split("?")[0].split("#")[0].rstrip("/").split("/")[-1]),
                 "reason": "not worth keeping (installer / own upload)"}
-    meta = head_of(page, url) if (cache is not None and not refresh) else {}
+    meta = prefetched_meta if prefetched_meta is not None else (
+        head_of(page, url) if (cache is not None and not refresh) else {})
     if cache is not None and not refresh:
         known = cache.get(key) or {}
         held = where["seen"].get(known.get("md5") or "")
@@ -1755,7 +1980,7 @@ def store_download(download, url, where, dry, section):
 
 
 def sync_course(page, ctx, course, base, dry, only, manifest, delay=0.3, cache=None, refresh=False,
-                base_seen=None):
+                base_seen=None, md5_cache=None, on_progress=None, on_log=None):
     """Pull one course into _INBOX/_MOODLE/<course>/<NN section>/. Nothing is filed from here:
     the class folders are only READ, to know what we already hold."""
     short = course.get("class") or guess_class(course["name"])
@@ -1764,11 +1989,11 @@ def sync_course(page, ctx, course, base, dry, only, manifest, delay=0.3, cache=N
     folder = class_folder(course["name"])
     class_dir = (UNI / "classes" / folder / "moodle") if folder else None
     staged_course = STAGING / folder_name(course["name"])
-    print(f"\n--- {course['name']}")
-    print(f"    class {short or folder or '?'} | saved: {rel(class_dir) if class_dir else '-'}"
-          f" | new: {rel(staged_course)}")
+    _emit_log(on_log, f"\n--- {course['name']}")
+    _emit_log(on_log, f"    class {short or folder or '?'} | saved: {rel(class_dir) if class_dir else '-'}"
+                      f" | new: {rel(staged_course)}")
     if not folder:
-        print("    ! no folder in classes/ for this UC - files stay in the inbox until one exists")
+        _emit_log(on_log, "    ! no folder in classes/ for this UC - files stay in the inbox until one exists")
     entry = {"name": course["name"], "url": course["url"], "class": short, "folder": folder,
              "dest": rel(staged_course), "class_saved": rel(class_dir) if class_dir else "",
              "sections": [], "files": [], "links": [], "activities": [], "blind": []}
@@ -1776,7 +2001,7 @@ def sync_course(page, ctx, course, base, dry, only, manifest, delay=0.3, cache=N
     if not is_logged_in(page, resp):
         # the SAML session can die between courses. Without this check the login page read as a
         # course with zero modules (a green "nada novo") and its text overwrote 01-TEXTOS.md.
-        print("    ! the session ended before this course - nothing read, nothing written for it")
+        _emit_log(on_log, "    ! the session ended before this course - nothing read, nothing written for it")
         entry["error"] = "session ended"
         manifest["courses"].append(entry)
         write_manifest(manifest)
@@ -1787,65 +2012,139 @@ def sync_course(page, ctx, course, base, dry, only, manifest, delay=0.3, cache=N
             ".course-content ul.weeks').length > 0", timeout=15000)
     except Exception:
         pass
-    # A second tab parks on the course page for the whole course: every resource probe is a fetch()
-    # from there, because after a download the main tab sits on the file itself and a PDF document
-    # cannot run our JS. Same context, so the session cookie is shared (09/11/2026).
-    probe = None
-    try:
-        probe = ctx.new_page()
-        goto(probe, course["url"])
-    except Exception:
-        probe = None
-    sections = course_sections(page)
-    print(f"    {len(sections)} section(s), {sum(len(m) for _, m in sections)} module(s)")
-    course_page_text = course_text(page)    # section summaries, labels, avisos, passwords
+    sections, course_page_text, ext_section_links, mod_titles = course_snapshot(page)
+    total_mods = sum(len(m) for _, m in sections)
+    _emit_log(on_log, f"    {len(sections)} section(s), {total_mods} module(s)")
+    if on_progress is not None:
+        on_progress(course["name"], 0, total_mods)
     module_texts = []
     # One index for the whole run: hashing the inbox, the project docs and estagio() once per course
     # was 10x the work, and a 2 GB file in the inbox made that 20 GB of reads (audit 09/11).
     seen = dict(base_seen or {})
     if folder:                      # the whole class tree: a deck saved in _source/ or pt/ counts
-        seen.update(md5_index(UNI / "classes" / folder))
+        seen.update(md5_index(UNI / "classes" / folder, cache=md5_cache))
     if base_seen is None:           # called on its own (tests, one-off): build what is missing
-        seen.update(md5_index(STAGING))
+        seen.update(md5_index(STAGING, cache=md5_cache))
         for extra in _safe_extra_roots():
-            seen.update(md5_index(extra))
+            seen.update(md5_index(extra, cache=md5_cache))
     entry["sections"] = [s for s, _ in sections]
     seen_mods, seen_links = set(), set()
-    for sname, url_, label_ in section_external_links(page):
+    for sname, url_, label_ in ext_section_links:
         if url_ not in seen_links:
             seen_links.add(url_)
             entry["links"].append({"section": sname, "module": "(resumo da secção)",
                                    "type": "resumo", "label": label_, "url": url_})
+
+    # Batch-resolve all resource modules in one concurrent in-page evaluate, and batch-HEAD
+    # any resolved targets that are already in the cache.
+    all_mods = [m for _, mods in sections for m in mods]
+    resource_mods = [m for m in all_mods if "/mod/resource/" in m]
+    resolved_map = {}
+    if resource_mods:
+        try:
+            resolved_map = page.evaluate(BATCH_RESOLVE_JS, [resource_mods, 5]) or {}
+        except Exception:
+            resolved_map = {}
+    non_res_mods = [m for m in all_mods if "/mod/resource/" not in m]
+    fetched_mods = {}
+    if non_res_mods:
+        try:
+            fetched_mods = page.evaluate(FETCH_MOD_JS, [non_res_mods, OWN_HOSTS, 4]) or {}
+        except Exception:
+            fetched_mods = {}
+    head_candidates = []
+    if cache is not None and not refresh:
+        for m in resource_mods:
+            res = resolved_map.get(m) or {}
+            t = res.get("url") or ""
+            ct = res.get("ctype") or ""
+            if t and ct and "text/html" not in ct and not not_worth(t):
+                head_candidates.append(t.split("#")[0])
+        for m in non_res_mods:
+            fm = fetched_mods.get(m) or {}
+            for u in fm.get("files") or []:
+                if not not_worth(u):
+                    head_candidates.append(u.split("#")[0])
+    head_map = {}
+    if head_candidates:
+        try:
+            head_map = page.evaluate(BATCH_HEAD_JS, [list(dict.fromkeys(head_candidates)), 5]) or {}
+        except Exception:
+            head_map = {}
+
+    done_mods = 0
     for i, (sname, mods) in enumerate(sections, 1):
         where = {"seen": seen, "class_dir": class_dir,
                  "dest": staged_course / f"{i:02d} {folder_name(sname)}"}
         for mod in mods:
+            if cancel_requested():
+                raise Cancelled("cancelled during course sync")
             if mod in seen_mods:
                 continue
             seen_mods.add(mod)
+            done_mods += 1
+            if on_progress is not None:
+                on_progress(course["name"], done_mods, total_mods)
             mtype = mod.split("/mod/")[1].split("/")[0] if "/mod/" in mod else "?"
             files_before = len(entry["files"])
-            # A resource is a FILE behind a redirect: resolve it instead of rendering it. Rendering
-            # lands on Chromium's PDF viewer when the teacher chose "open"/"embed" - no download
-            # event, no pluginfile link in the DOM, no heading - and 18 worksheet files were silently
-            # dropped that way (09/11/2026). The probe costs one headers-only request.
             if mtype == "resource":
-                target, ctype = resolve_target(probe or page, mod)
+                res = resolved_map.get(mod)
+                target, ctype = ((res.get("url") or ""), (res.get("ctype") or "")) if res else resolve_target(page, mod)
                 if target and ctype and "text/html" not in ctype:
-                    rec = grab(page, target, where, dry, sname, cache=cache, refresh=refresh)
+                    p_meta = head_map.get(target.split("#")[0]) if head_map else None
+                    rec = grab(page, target, where, dry, sname, cache=cache, refresh=refresh,
+                               prefetched_meta=p_meta)
                     rec["module_type"] = mtype
                     entry["files"].append(rec)
                     entry["activities"].append({"section": sname, "type": mtype,
                                                 "title": rec.get("name") or url_name(target),
                                                 "url": mod, "direct_download": True})
-                    print(f"{FLAGS.get(rec['action'], '    ')}{rec['action']:14} "
-                          f"{str(rec.get('error') or rec.get('name') or target)[:78]}")
+                    _emit_log(on_log, f"{FLAGS.get(rec['action'], '    ')}{rec['action']:14} "
+                                      f"{str(rec.get('error') or rec.get('name') or target)[:78]}")
                     sleep_between(rec["action"], delay)
                     continue
-            # a resource module can redirect straight to its file, and then the *navigation itself*
-            # is a download that Playwright reports as an exception. Listen for exactly this
-            # navigation, then stop: a listener left on the page would attribute a later module's
-            # download to this one, and ten courses would leave ten of them behind (07/11/2026).
+            fm = fetched_mods.get(mod)
+            if fm and fm.get("ok"):
+                # Title precedence, first match wins:
+                #   1. the module's own heading (`fm["title"]`) - the name the teacher typed;
+                #   2. the label of the link the module points at - a mod/url page often has NO
+                #      heading, and its anchor text ("Deck on Slides") names the material better
+                #      than the course-page chip does;
+                #   3. the course-page chip label, which at least beats an empty cell.
+                # The chip label used to sit at (1), which renamed every URL module after the chip
+                # and made two different decks look like the same activity (06/12/2026).
+                atitle = fm.get("title") or ""
+                if mtype in TEXT_TYPES:
+                    mt = fm.get("text") or ""
+                    if mt.strip():
+                        module_texts.append((sname, atitle or mtype, mtype, mt))
+                ext = fm.get("ext") or []
+                entry["activities"].append({
+                    "section": sname, "type": mtype,
+                    "title": (atitle or next((e.get("label") for e in ext if e.get("label")), "")
+                              or mod_titles.get(mod, "")),
+                    "url": mod})
+                for e in ext:
+                    u = e.get("url") or ""
+                    if u and u not in seen_links:
+                        seen_links.add(u)
+                        entry["links"].append({"section": sname, "module": atitle, "type": mtype,
+                                               "label": e.get("label", ""), "url": u})
+                for u in fm.get("files") or []:
+                    p_meta = head_map.get(u.split("#")[0]) if head_map else None
+                    rec = grab(page, u, where, dry, sname, cache=cache, refresh=refresh,
+                               prefetched_meta=p_meta)
+                    entry["files"].append(rec)
+                    flag = FLAGS.get(rec["action"], "    ")
+                    detail = rec.get("error") or rec.get("name") or rec["url"]
+                    if rec.get("revised"):
+                        detail = f"{rec['revised']}  ->  {rec.get('name')}  (newer version)"
+                    mb = rec.get("bytes", 0) / (1024 * 1024)
+                    if mb >= 50:
+                        detail = f"{detail}  [{mb:.0f} MB]"
+                    _emit_log(on_log, f"{flag}{rec['action']:14} {str(detail)[:78]}")
+                    sleep_between(rec["action"], delay)
+                continue
             started = []
 
             def _collect(dl):
@@ -1875,7 +2174,7 @@ def sync_course(page, ctx, course, base, dry, only, manifest, delay=0.3, cache=N
                                             "title": rec.get("name", ""), "url": mod,
                                             "direct_download": True})
                 flag = FLAGS.get(rec["action"], "    ")
-                print(f"{flag}{rec['action']:14} {str(rec.get('error') or rec.get('name') or mod)[:78]}")
+                _emit_log(on_log, f"{flag}{rec['action']:14} {str(rec.get('error') or rec.get('name') or mod)[:78]}")
                 sleep_between(rec["action"], delay)
                 continue
             if nav_err:
@@ -1883,8 +2182,13 @@ def sync_course(page, ctx, course, base, dry, only, manifest, delay=0.3, cache=N
                                        "error": f"page: {nav_err}"[:180]})
                 continue
             mtype = mod.split("/mod/")[1].split("/")[0] if "/mod/" in mod else "?"
+            # Same precedence as the batched path above: the module's own heading, then the label of
+            # the link it points at, then the course-page chip. `document.title` carries the course
+            # name, so an answer equal to the chip label is treated as "no heading", not a title.
             try:
-                atitle = (page.evaluate(ACTIVITY_JS) or {}).get("title", "")
+                atitle = ((page.evaluate(ACTIVITY_JS) or {}).get("title", "") or "").strip()
+                if atitle and mod_titles.get(mod) and atitle == mod_titles[mod]:
+                    atitle = ""
             except Exception:
                 atitle = ""
             if mtype in TEXT_TYPES:
@@ -1896,10 +2200,12 @@ def sync_course(page, ctx, course, base, dry, only, manifest, delay=0.3, cache=N
                 ext = page.evaluate(EXTERNAL_LINKS_JS, [OWN_HOSTS]) or []
             except Exception:
                 ext = []
+            if not atitle:
+                atitle = next((e.get("label") for e in ext if e.get("label")), "") or mod_titles.get(mod, "")
             # a mod/url page often has no heading at all: the link's own label is its name
             entry["activities"].append({
                 "section": sname, "type": mtype,
-                "title": atitle or next((e.get("label") for e in ext if e.get("label")), ""),
+                "title": atitle or mod_titles.get(mod, "") or next((e.get("label") for e in ext if e.get("label")), ""),
                 "url": mod})
             for e in ext:
                 u = e.get("url") or ""
@@ -1918,13 +2224,13 @@ def sync_course(page, ctx, course, base, dry, only, manifest, delay=0.3, cache=N
                 mb = rec.get("bytes", 0) / (1024 * 1024)
                 if mb >= 50:
                     detail = f"{detail}  [{mb:.0f} MB]"
-                print(f"{flag}{rec['action']:14} {str(detail)[:78]}")
+                _emit_log(on_log, f"{flag}{rec['action']:14} {str(detail)[:78]}")
                 sleep_between(rec["action"], delay)
             if mtype == "resource" and len(entry["files"]) == files_before:
                 # a resource that yielded neither a file nor a readable page is a silent hole:
                 # name it, or the next run misses it the same way and nobody notices (09/11/2026)
                 entry["blind"].append({"section": sname, "url": mod})
-                print(f"  ! {'resource':14} nothing behind {mod.rsplit('=', 1)[-1]} - check it by hand")
+                _emit_log(on_log, f"  ! {'resource':14} nothing behind {mod.rsplit('=', 1)[-1]} - check it by hand")
             time.sleep(delay)                 # a real page fetch: this one IS a network request
     entry["found"] = len(entry["files"])
     for key, action in (("downloaded", "downloaded"), ("revised", "revised"),
@@ -1932,27 +2238,22 @@ def sync_course(page, ctx, course, base, dry, only, manifest, delay=0.3, cache=N
                         ("duplicates", "duplicate"), ("already_saved", "already-saved")):
         entry[key] = sum(1 for f in entry["files"] if f.get("action") == action)
     entry["errors"] = sum(1 for f in entry["files"] if f.get("action") == "error")
-    print(f"    -> {entry['found']} file(s): {entry['downloaded']} new, {entry['revised']} revised, "
-          f"{entry['already_saved']} already saved, {entry['duplicates']} already in inbox, "
-          f"{entry['unchanged']} unchanged, {entry['skipped']} skipped, {entry['errors']} error(s)")
+    _emit_log(on_log, f"    -> {entry['found']} file(s): {entry['downloaded']} new, {entry['revised']} revised, "
+                      f"{entry['already_saved']} already saved, {entry['duplicates']} already in inbox, "
+                      f"{entry['unchanged']} unchanged, {entry['skipped']} skipped, {entry['errors']} error(s)")
     if entry["blind"]:
-        print(f"    ! {len(entry['blind'])} resource(s) gave neither a file nor a page - see 'blind' "
-              f"in the manifest")
+        _emit_log(on_log, f"    ! {len(entry['blind'])} resource(s) gave neither a file nor a page - see 'blind' "
+                          f"in the manifest")
     manifest["courses"].append(entry)
     tdoc = write_text_doc(entry, staged_course, course_page_text, module_texts, dry)
     if tdoc:
-        print(f"    texto: {len(course_page_text):,} chars da página + {len(module_texts)} módulo(s) "
-              f"-> {rel(tdoc)}")
+        _emit_log(on_log, f"    texto: {len(course_page_text):,} chars da página + {len(module_texts)} módulo(s) "
+                          f"-> {rel(tdoc)}")
     doc = write_links_doc(entry, staged_course, dry)
     if doc:
-        print(f"    links: {len(entry['links'])} link(s), {len(entry['activities'])} atividade(s) "
-              f"-> {rel(doc)}")
+        _emit_log(on_log, f"    links: {len(entry['links'])} link(s), {len(entry['activities'])} atividade(s) "
+                          f"-> {rel(doc)}")
     write_manifest(manifest)
-    if probe:
-        try:
-            probe.close()
-        except Exception:
-            pass
     return entry
 
 
@@ -2166,23 +2467,27 @@ def _seed_from_targets(targets, base_seen):
     return list(entries.values())
 
 
-def _sync_targets(page, target_entry, dry, cache, refresh, delay):
+def _sync_targets(page, target_entry, dry, cache, refresh, delay, on_progress=None, on_log=None):
     """Download exactly the files a preview named, and nothing else.
 
     No course page is read, no section is walked, no module is probed: each URL is already a
     pluginfile address that a previous run resolved. One failed target is recorded and the rest
     still run, which is `grab()`'s contract.
     """
-    staged_course = STAGING / folder_name(target_entry["name"])
     jobs = target_entry["files"]
+    total = len(jobs)
+    if on_progress is not None:
+        on_progress(target_entry["name"], 0, total)
     for position, job in enumerate(jobs, 1):
         where = job.pop("_where", None)
         rec = grab(page, job["url"], where, dry, job["section"], cache=cache, refresh=refresh)
         rec.setdefault("module_type", "resource")
         job.update(rec)
+        if on_progress is not None:
+            on_progress(target_entry["name"], position, total)
         flag = FLAGS.get(rec["action"], "    ")
         detail = rec.get("error") or rec.get("name") or rec["url"]
-        print(f"{flag}{rec['action']:14} {str(detail)[:78]}")
+        _emit_log(on_log, f"{flag}{rec['action']:14} {str(detail)[:78]}")
         if position < len(jobs) and rec["action"] in ("downloaded", "revised"):
             time.sleep(delay)                 # polite, and only between real transfers
     target_entry["found"] = len(jobs)
@@ -2191,17 +2496,16 @@ def _sync_targets(page, target_entry, dry, cache, refresh, delay):
                         ("duplicates", "duplicate"), ("already_saved", "already-saved")):
         target_entry[key] = sum(1 for f in jobs if f.get("action") == action)
     target_entry["errors"] = sum(1 for f in jobs if f.get("action") == "error")
-    print(f"    -> {target_entry['found']} file(s): {target_entry['downloaded']} new, "
-          f"{target_entry['revised']} revised, {target_entry['already_saved']} already saved, "
-          f"{target_entry['duplicates']} already in inbox, {target_entry['unchanged']} unchanged, "
-          f"{target_entry['skipped']} skipped, {target_entry['errors']} error(s)")
-    if not dry:
-        write_links_doc(target_entry, staged_course, dry)
+    _emit_log(on_log, f"    -> {target_entry['found']} file(s): {target_entry['downloaded']} new, "
+                      f"{target_entry['revised']} revised, {target_entry['already_saved']} already saved, "
+                      f"{target_entry['duplicates']} already in inbox, {target_entry['unchanged']} unchanged, "
+                      f"{target_entry['skipped']} skipped, {target_entry['errors']} error(s)")
     return target_entry
 
 
 def cmd_sync(sync_playwright, only=None, dry=False, delay=0.3, refresh=False, login_cb=None,
-             non_interactive: bool = False, cookies=None, on_session=None, target_urls=None):
+             non_interactive: bool = False, cookies=None, on_session=None, target_urls=None,
+             on_progress=None, on_log=None):
     """Open the profile window, sign in if the SAML session is gone, then pull what we lack.
 
     `non_interactive` is what the desktop app passes: there is no console behind a `--windowed`
@@ -2251,16 +2555,17 @@ def cmd_sync(sync_playwright, only=None, dry=False, delay=0.3, refresh=False, lo
                     return 2
             if on_session is not None:
                 on_session(capture_cookies(ctx))
-            base_seen = md5_index(STAGING)
+            md5_cache = _load_md5_cache()
+            base_seen = md5_index(STAGING, cache=md5_cache)
             for extra in _safe_extra_roots():
-                base_seen.update(md5_index(extra))
+                base_seen.update(md5_index(extra, cache=md5_cache))
             if target_urls:
                 # FAST PATH. A preview already resolved these files, so this run reads no course
                 # page and no module: it downloads exactly them. A full crawl to fetch one new
                 # deck cost the user a second preview-length wait for one file (28/11/2026).
                 entries = _seed_from_targets(target_urls, base_seen)
                 if not entries:
-                    print("  nada de novo: nenhum alvo por descarregar")
+                    _emit_log(on_log, "  nada de novo: nenhum alvo por descarregar")
                     manifest["cancelled"] = False
                     write_manifest(manifest)
                     return 0
@@ -2268,9 +2573,11 @@ def cmd_sync(sync_playwright, only=None, dry=False, delay=0.3, refresh=False, lo
                     if cancel_requested():
                         manifest["cancelled"] = True
                         break
-                    _sync_targets(page, entry, dry, cache, refresh, delay)
+                    _sync_targets(page, entry, dry, cache, refresh, delay,
+                                  on_progress=on_progress, on_log=on_log)
                     manifest["courses"].append(entry)
                     save_cache(cache)
+                _save_md5_cache(md5_cache)
                 write_manifest(manifest)
                 t = manifest["totals"]
                 print(f"\n=== {t.get('downloaded', 0)} new ({t.get('revised', 0)} revisions), "
@@ -2299,7 +2606,8 @@ def cmd_sync(sync_playwright, only=None, dry=False, delay=0.3, refresh=False, lo
                     break
                 try:
                     sync_course(page, ctx, c, base, dry, only, manifest, delay, cache, refresh,
-                                base_seen=base_seen)
+                                base_seen=base_seen, md5_cache=md5_cache,
+                                on_progress=on_progress, on_log=on_log)
                     save_cache(cache)
                 except Cancelled:
                     # A cancel is not a course failure: the run stops, the manifest keeps what it has.
@@ -2311,6 +2619,7 @@ def cmd_sync(sync_playwright, only=None, dry=False, delay=0.3, refresh=False, lo
                                                 "class": guess_class(c["name"]),
                                                 "files": [], "links": [], "error": str(exc)[:200]})
                     write_manifest(manifest)
+            _save_md5_cache(md5_cache)
             manifest["cancelled"] = cancelled
             write_manifest(manifest)
             if cancelled:

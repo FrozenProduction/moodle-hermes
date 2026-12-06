@@ -13,14 +13,15 @@ assumes a particular university.
 
 ## Screenshots
 
-The page in three steps, plus the settings sheet. Demo data only: a generic `C:\Users\student\uni`, four
-anonymous courses, no real account.
+The page in three steps, plus the settings sheet (theme follows your OS or the topbar toggle). Demo data
+only: a generic `C:\Users\student\uni`, four anonymous courses, no real account. Regenerate them with
+`scripts/make_screenshots.py`.
 
 | Step 1 — destination & session | Step 2 — course selection |
 |---|---|
-| [![Step 1: destination and session](docs/screenshots/step1-destination.png)](docs/screenshots/step1-destination.png) | [![Step 2: course chips with new-item badges](docs/screenshots/step2-courses.png)](docs/screenshots/step2-courses.png) |
+| [![Step 1: destination and session](docs/screenshots/step1-destination-dark.png)](docs/screenshots/step1-destination-dark.png) | [![Step 2: course chips with new-item badges](docs/screenshots/step2-courses-dark.png)](docs/screenshots/step2-courses-dark.png) |
 | **Step 3 — preview & sync** | **Definições** |
-| [![Step 3: sync results and Pronto summary](docs/screenshots/step3-sync.png)](docs/screenshots/step3-sync.png) | [![Settings sheet](docs/screenshots/settings.png)](docs/screenshots/settings.png) |
+| [![Step 3: sync results and Pronto summary](docs/screenshots/step3-sync-dark.png)](docs/screenshots/step3-sync-dark.png) | [![Settings sheet](docs/screenshots/settings-dark.png)](docs/screenshots/settings-dark.png) |
 
 `Sincronizar` works in one pass: no preview is required. What it just fetched appears as a table of
 results, with the counts on the `Pronto` card.

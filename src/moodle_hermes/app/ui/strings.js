@@ -16,13 +16,16 @@ const STR = {
     title: "Moodle Hermes",
     loading: "A abrir…",
     quit: "Fechar",
+    minimize: "Minimizar",
+    maximize: "Maximizar",
+    restore: "Restaurar",
     settings: "Definições",
     close: "Fechar",
     cancel: "Cancelar",
     back: "Voltar",
     proceed: "Continuar",
     proceedToCourses: "Escolher UCs",
-    proceedToPreview: "Pré-visualizar",
+    proceedToPreview: "Sincronizar",
     save: "Guardar",
     retry: "Tentar de novo",
     dismiss: "Dispensar",
@@ -75,7 +78,7 @@ const STR = {
 
   courses: {
     heading: "Unidades curriculares",
-    hint: "Escolhe o que sincronizar. Os números são o que ainda não tens.",
+    hint: "Escolhe o que sincronizar. Os números são da última sincronização.",
     selectAll: "Selecionar tudo",
     selectNone: "Nenhum",
     countSelected: "{n} de {total} selecionadas",
@@ -92,7 +95,7 @@ const STR = {
 
   preview: {
     heading: "O que vai acontecer",
-    hint: "Lê tudo sem escrever nada na pasta.",
+    hint: "Sincroniza direto numa passagem, ou pré-visualiza sem escrever nada.",
     // A finished run is not a forecast. The card kept saying "what will happen" and "reads
     // everything without writing anything" over a table of files that were already in the inbox
     // (28/11/2026), so the heading follows the run's phase.
@@ -104,6 +107,7 @@ const STR = {
     running: "A comparar com o que já tens…",
     nothingNew: "Nada de novo: não foi preciso descarregar nada.",
     empty: "Nada de novo desde a última vez.",
+    idleHint: "Pronto para sincronizar as UCs escolhidas, ou clica em Pré-visualizar para ver primeiro sem descarregar.",
     counts: {
       new: "novo",
       revised: "revisto",
@@ -268,6 +272,7 @@ const STR = {
       delayValue: "{seconds} s",
       delayHint: "Mais espera é mais lento mas mais gentil para o Moodle. 0,3 s é o normal.",
       autoFile: "Arrumar nas UCs por omissão",
+      skipOwn: "Ignorar as minhas entregas (trabalhos submetidos)",
       skipTitle: "Padrões a ignorar",
       skipHint: "Um ficheiro cujo nome começa por um destes padrões é posto de parte.",
       skipPattern: "Padrão a ignorar",

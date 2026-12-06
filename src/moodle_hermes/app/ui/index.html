@@ -25,12 +25,35 @@
 <div class="app">
 
   <header class="topbar">
-    <div class="brand">
+    <div class="brand pywebview-drag-region">
       <span class="brand__mark" aria-hidden="true"></span>
-      <span class="brand__name" data-str="app.title">Moodle Hermes</span>
     </div>
-    <div class="topbar__spacer"></div>
-    <!-- The two quiet topbar controls are one group with their own 8 px gap, so the toggle reads as
+    <nav class="topbar__nav" aria-label="Passos">
+      <ol class="steps" id="steps">
+        <li>
+          <button class="step" id="step-1" type="button" data-step="1" aria-current="step">
+            <span class="step__n" aria-hidden="true">1</span>
+            <span data-str="steps.one">Destino e sessão</span>
+          </button>
+        </li>
+        <li class="step__sep" aria-hidden="true"></li>
+        <li>
+          <button class="step" id="step-2" type="button" data-step="2">
+            <span class="step__n" aria-hidden="true">2</span>
+            <span data-str="steps.two">UCs</span>
+          </button>
+        </li>
+        <li class="step__sep" aria-hidden="true"></li>
+        <li>
+          <button class="step" id="step-3" type="button" data-step="3">
+            <span class="step__n" aria-hidden="true">3</span>
+            <span data-str="steps.three">Pré-visualizar e sincronizar</span>
+          </button>
+        </li>
+      </ol>
+    </nav>
+    <div class="topbar__spacer" id="titlebar-drag"></div>
+    <!-- The two quiet topbar controls are one group with their own 4 px gap, so the toggle reads as
          part of «Definições» rather than as a second, unrelated button. -->
     <div class="topbar__actions">
       <!-- Light/dark. The label and the icon are both written by applyTheme(): the button names the
@@ -45,32 +68,19 @@
         <span data-str="app.settings">Definições</span>
       </button>
     </div>
+    <span class="topbar__divider" aria-hidden="true"></span>
+    <div class="win-controls">
+      <button class="win-btn" id="win-min" type="button" data-str-title="app.minimize" aria-label="Minimizar">
+        <span class="i" data-icon="minus" aria-hidden="true"></span>
+      </button>
+      <button class="win-btn" id="win-max" type="button" data-str-title="app.maximize" aria-label="Maximizar">
+        <span class="i" id="win-max-icon" data-icon="maximize" aria-hidden="true"></span>
+      </button>
+      <button class="win-btn win-btn--close" id="win-close" type="button" data-str-title="app.close" aria-label="Fechar">
+        <span class="i" data-icon="x" aria-hidden="true"></span>
+      </button>
+    </div>
   </header>
-
-  <nav aria-label="Passos">
-    <ol class="steps" id="steps">
-      <li>
-        <button class="step" id="step-1" type="button" data-step="1" aria-current="step">
-          <span class="step__n" aria-hidden="true">1</span>
-          <span data-str="steps.one">Destino e sessão</span>
-        </button>
-      </li>
-      <li class="step__sep" aria-hidden="true"></li>
-      <li>
-        <button class="step" id="step-2" type="button" data-step="2">
-          <span class="step__n" aria-hidden="true">2</span>
-          <span data-str="steps.two">UCs</span>
-        </button>
-      </li>
-      <li class="step__sep" aria-hidden="true"></li>
-      <li>
-        <button class="step" id="step-3" type="button" data-step="3">
-          <span class="step__n" aria-hidden="true">3</span>
-          <span data-str="steps.three">Pré-visualizar e sincronizar</span>
-        </button>
-      </li>
-    </ol>
-  </nav>
 
   <main class="body" id="main" tabindex="-1">
 
@@ -342,7 +352,7 @@
                 </thead>
                 <tbody id="p-rows"></tbody>
               </table>
-              <p class="table__empty" id="p-empty" data-str="preview.empty" hidden></p>
+              <p class="table__empty" id="p-empty" data-str="preview.idleHint"></p>
             </div>
             <p class="small muted" id="p-truncated" hidden></p>
           </div>
@@ -406,7 +416,7 @@
         <!-- error -->
         <div class="notice notice--danger" id="p-error" hidden role="alert">
           <span class="i notice__icon" data-icon="alert" aria-hidden="true"></span>
-          <span class="grow"><b data-str="error.heading"></b> <span id="p-error-text"></span></span>
+          <span class="grow"><b data-str="error.heading"></b><span class="notice__sep" aria-hidden="true"> — </span><span id="p-error-text"></span></span>
           <button class="btn" id="p-error-logs" type="button" data-str="error.openLogs"></button>
         </div>
 
@@ -441,6 +451,14 @@
       <span class="i btn__icon" data-icon="arrow-right" aria-hidden="true"></span>
     </button>
   </footer>
+  <div class="resize-edge resize-edge--n" data-resize="n" aria-hidden="true"></div>
+  <div class="resize-edge resize-edge--s" data-resize="s" aria-hidden="true"></div>
+  <div class="resize-edge resize-edge--e" data-resize="e" aria-hidden="true"></div>
+  <div class="resize-edge resize-edge--w" data-resize="w" aria-hidden="true"></div>
+  <div class="resize-edge resize-edge--nw" data-resize="nw" aria-hidden="true"></div>
+  <div class="resize-edge resize-edge--ne" data-resize="ne" aria-hidden="true"></div>
+  <div class="resize-edge resize-edge--sw" data-resize="sw" aria-hidden="true"></div>
+  <div class="resize-edge resize-edge--se" data-resize="se" aria-hidden="true"></div>
 </div>
 
 <!-- ============================================================ SETTINGS -->
@@ -450,7 +468,9 @@
     <div class="sheet__head">
       <h2 class="sheet__title" id="settings-title" data-str="settings.heading">Definições</h2>
       <span class="grow"></span>
-      <button class="btn btn--quiet" id="settings-close" type="button" data-str="app.close"></button>
+      <button class="btn btn--quiet btn--icon" id="settings-close" type="button" data-str-title="app.close" aria-label="Fechar">
+        <span class="i" data-icon="x" aria-hidden="true"></span>
+      </button>
     </div>
     <div class="tabs" role="tablist" aria-label="Definições">
       <button class="tab" role="tab" id="tab-profiles" aria-selected="true"
@@ -521,6 +541,12 @@
             <input type="checkbox" id="s-auto-file">
             <span class="checkrow__text">
               <span class="checkrow__label" data-str="settings.sync.autoFile"></span>
+            </span>
+          </label>
+          <label class="checkrow">
+            <input type="checkbox" id="s-skip-own">
+            <span class="checkrow__text">
+              <span class="checkrow__label" data-str="settings.sync.skipOwn"></span>
             </span>
           </label>
           <div class="field">

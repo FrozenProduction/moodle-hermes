@@ -160,3 +160,10 @@ def test_a_filing_rule_still_validates_when_one_is_configured():
     cfg["filing"]["special_docs"] = [{"match": "X", "from": "01-TEXTOS.md", "dest": "docs/{today}.md"}]
     cfg["sync"]["extra_md5_roots"] = ["docs"]
     assert cfg_mod._check(cfg) == []
+
+
+def test_skip_own_submissions_validates_bool():
+    cfg = cfg_mod.defaults()
+    assert cfg["sync"]["skip_own_submissions"] is False
+    cfg["sync"]["skip_own_submissions"] = "yes"
+    assert any("skip_own_submissions" in e for e in cfg_mod._check(cfg))

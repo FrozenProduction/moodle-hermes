@@ -70,6 +70,40 @@ def create_api(**kwargs):
     return Api(**kwargs)
 
 
+def _startup_bg_color() -> str:
+    """Match Windows app theme before WebView2 paints, avoiding a white flash in dark mode."""
+    if sys.platform.startswith("win"):
+        try:
+            import winreg
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            ) as key:
+                val, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
+                if int(val) == 0:
+                    return "#1B1B1B"
+        except Exception:
+            pass
+    return "#F3F3F3"
+
+
+def _apply_win11_chrome(window) -> None:
+    """Request Windows 11 DWM rounded corners on the frameless window."""
+    if not sys.platform.startswith("win"):
+        return
+    try:
+        import ctypes
+        native = getattr(window, "native", None)
+        handle = getattr(native, "Handle", None)
+        if handle is None:
+            return
+        hwnd = int(handle.ToInt64())
+        dwmapi = ctypes.windll.dwmapi
+        dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(ctypes.c_int(2)), 4)
+    except Exception:
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
     """Open the window and block until it closes. Returns a process exit code."""
     argv = list(sys.argv[1:] if argv is None else argv)
@@ -91,13 +125,20 @@ def main(argv: list[str] | None = None) -> int:
         width=DEFAULT_SIZE[0],
         height=DEFAULT_SIZE[1],
         min_size=MIN_SIZE,
+        frameless=True,
+        easy_drag=False,
+        shadow=True,
         text_select=False,
         confirm_close=False,
-        background_color="#F3F3F3",
+        background_color=_startup_bg_color(),
     )
     # Hand the window to the bridge: pick_folder and quit need it, and a module-level global
     # would be one more thing to keep in sync.
     api._window = window
+    try:
+        window.events.shown += lambda: _apply_win11_chrome(window)
+    except Exception:
+        pass
 
     # `gui=` picks the backend. On Windows "edgechromium" is WebView2; anywhere else pywebview
     # falls back to whatever it has, which is what lets the page be exercised headlessly in tests.
