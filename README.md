@@ -3,6 +3,7 @@
   <h1>Moodle Hermes</h1>
   <p><strong>Pulls your course material out of Moodle and keeps it organised in a <code>uni/</code> tree — from a Windows window, or from the command line.</strong></p>
   <p>Zero stored credentials · <a href="LICENSE">MIT License</a> · Windows 10/11 &amp; CLI</p>
+  <p><a href="https://github.com/FrozenProduction/moodle-hermes/actions/workflows/test.yml"><img src="https://github.com/FrozenProduction/moodle-hermes/actions/workflows/test.yml/badge.svg" alt="CI"></a></p>
 </div>
 
 It runs against your own account, in a browser window you can see, with **no stored credentials**. Point
