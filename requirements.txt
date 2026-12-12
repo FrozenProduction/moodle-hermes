@@ -6,7 +6,7 @@
 # pywebview is the desktop shell; pythonnet is its Windows (Edge WebView2) backend binding.
 # Nothing else: no browser download, no CDN, no HTTP server.
 playwright==1.65.2
-platformdirs==4.14.8
+platformdirs==4.14.10
 psutil==7.2.2
 pywebview==6.2.1
 pythonnet==3.2.1
