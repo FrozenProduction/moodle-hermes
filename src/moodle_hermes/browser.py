@@ -47,6 +47,13 @@ DISPLAY_NAMES = {"brave": "Brave", "chrome": "Chrome", "edge": "Edge", "custom":
 EXE_NAMES = {"edge": "msedge.exe", "chrome": "chrome.exe", "brave": "brave.exe"}
 
 
+def display_name(name: str) -> str:
+    """`edge` -> `Edge`. An unknown name is capitalised rather than shown raw."""
+    if not name:
+        return ""
+    return DISPLAY_NAMES.get(name.lower(), name[:1].upper() + name[1:])
+
+
 def install_roots() -> tuple[Path, ...]:
     """Every directory a browser might be installed under, from the environment."""
     out: list[Path] = []

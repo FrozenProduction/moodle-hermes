@@ -207,7 +207,18 @@ def move(src: Path, dst: Path) -> list[dict]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    global DRY
     _ensure_configured()
+    prev_dry = DRY
+    if argv is not None and "--dry-run" in argv:
+        DRY = True
+    try:
+        return _run_main()
+    finally:
+        DRY = prev_dry
+
+
+def _run_main() -> int:
     if not STAGING.is_dir():
         print("nothing staged")
         return 0
@@ -361,10 +372,12 @@ def main(argv: list[str] | None = None) -> int:
     print(f"filed {len(moved)}  dropped {len(dropped)}  archived (old copies) {len(archived)}")
     print(f"dropped files are in {DROP_DIR.relative_to(UNI)} - "
           f"{'nothing was deleted' if DRY else 'delete that folder when you are happy'}")
-    FILE_LAST_JSON.write_text(
-        json.dumps([{k: (str(v.relative_to(UNI)) if isinstance(v, Path) else v)
-                     for k, v in r.items()} for r in report], indent=1, ensure_ascii=False),
-        encoding="utf-8")
+    if not DRY:
+        FILE_LAST_JSON.parent.mkdir(parents=True, exist_ok=True)
+        FILE_LAST_JSON.write_text(
+            json.dumps([{k: (str(v.relative_to(UNI)) if isinstance(v, Path) else v)
+                         for k, v in r.items()} for r in report], indent=1, ensure_ascii=False),
+            encoding="utf-8")
     return 0
 
 

@@ -100,9 +100,9 @@ def cmd_file(cfg: dict, args, dirs: AppDirs) -> int:
     from .engine import filing
 
     root = _bind(cfg, args, dirs)
-    path = UniPaths(root)
-    filing.configure(cfg=cfg, uni_root=root)
-    return filing.main(["--dry-run"] if getattr(args, "dry_run", False) else [])
+    dry = bool(getattr(args, "dry_run", False))
+    filing.configure(cfg=cfg, uni_root=root, dry=dry)
+    return filing.main(["--dry-run"] if dry else [])
 
 
 def _browser_command(cfg, args, dirs, which: str) -> int:
@@ -129,8 +129,11 @@ def _browser_command(cfg, args, dirs, which: str) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    from . import APP_NAME, __version__
+
     ap = argparse.ArgumentParser(prog="moodle-hermes",
-                                 description="Pull Moodle material into a Hermes uni/ folder.")
+                                 description="Pull Moodle material into a structured uni/ folder.")
+    ap.add_argument("-V", "--version", action="version", version=f"{APP_NAME} {__version__}")
     ap.add_argument("command", nargs="?", default="sync",
                     choices=("sync", "courses", "login", "where", "file", "inspect", "selftest", "gui"),
                     help="what to do (default: sync; \"gui\" opens the desktop window)")

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "moodle-hermes"
-version = "1.0.0"
-description = "Pull Moodle material into a Hermes uni/ folder, from a Windows desktop app or the CLI."
+dynamic = ["version"]
+description = "Pull Moodle material into a structured uni/ folder, from a Windows desktop app or the CLI."
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -30,8 +30,11 @@ package-dir = {"" = "src"}
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.dynamic]
+version = {attr = "moodle_hermes._version.__version__"}
+
 [tool.setuptools.package-data]
-"moodle_hermes.app" = ["ui/*.html", "ui/*.css", "ui/*.js", "ui/icons/*.svg"]
+"moodle_hermes.app" = ["ui/*.html", "ui/*.css", "ui/*.js", "ui/icons/*.svg", "ui/icons/*.png", "ui/icons/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

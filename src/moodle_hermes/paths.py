@@ -186,6 +186,25 @@ def sanitize_folder(text: str, width: int = 70) -> str:
     return t.strip() or "section"
 
 
+def normalize_uni_root(path: Path) -> tuple[Path, bool]:
+    """Snap an accidental `_INBOX` or `_INBOX/_MOODLE` pick back to its parent uni tree.
+
+    Returns `(root, corrected)`. Only adjusts when the parent already looks like a uni root
+    (contains `classes/` or `.hermes/`), so an unrelated folder is never moved unexpectedly.
+    """
+    p = Path(path).expanduser()
+    name_up = p.name.upper()
+    if name_up == "_MOODLE" and p.parent.name.upper() == "_INBOX":
+        candidate = p.parent.parent
+        if (candidate / "classes").is_dir() or (candidate / ".hermes").is_dir():
+            return candidate, True
+    elif name_up == "_INBOX":
+        candidate = p.parent
+        if (candidate / "classes").is_dir() or (candidate / ".hermes").is_dir():
+            return candidate, True
+    return p, False
+
+
 def discover_uni_roots(extra: list[Path] | None = None) -> list[Path]:
     """Candidate uni trees, best first. No path is hardcoded: a tree is recognised by its shape.
 

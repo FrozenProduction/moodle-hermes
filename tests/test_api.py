@@ -93,7 +93,7 @@ class TestSurface:
     # methods are called with none. This table is what the harness below follows.
     TAKES_PAYLOAD = {"save_settings", "pick_folder", "list_courses", "preview", "sync", "poll",
                      "open_folder", "report", "window_action"}
-    NO_PAYLOAD = {"get_state", "sign_out", "cancel", "login", "quit"}
+    NO_PAYLOAD = {"get_state", "sign_out", "file_now", "cancel", "login", "check_updates", "quit"}
 
     def test_the_payload_table_matches_the_surface(self):
         assert self.TAKES_PAYLOAD | self.NO_PAYLOAD == set(Api.METHODS)
@@ -101,7 +101,7 @@ class TestSurface:
     def test_every_method_answers_with_ok_or_a_coded_error(self, api):
         """No method may raise into pywebview: an exception there is a JS promise rejection."""
         for name in Api.METHODS:
-            if name in ("login", "quit"):
+            if name in ("login", "quit", "check_updates"):
                 continue
             method = getattr(api, name)
             result = method({}) if name in self.TAKES_PAYLOAD else method()
@@ -241,7 +241,7 @@ class TestWindowAction:
         api._on_progress("IA", 3, 10)
         res = api.poll({"cursor": 0})
         assert res["ok"] is True
-        assert res["progress"] == [{"course": "IA", "done": 3, "total": 10}]
+        assert res["progress"] == [{"course": "IA", "done": 3, "total": 10, "finished": False}]
 
 
 class TestArguments:

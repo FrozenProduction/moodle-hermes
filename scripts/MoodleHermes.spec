@@ -32,6 +32,43 @@ SRC = ROOT / "src"
 UI_ROOT = SRC / "moodle_hermes" / "app" / "ui"
 IS_WIN = sys.platform == "win32"
 
+sys.path.insert(0, str(SRC))
+from moodle_hermes._version import __version__ as APP_VERSION, version_tuple as _version_tuple
+
+WIN_VERSION_INFO = None
+if IS_WIN:
+    from PyInstaller.utils.win32.versioninfo import (
+        FixedFileInfo, StringFileInfo, StringStruct, StringTable,
+        VSVersionInfo, VarFileInfo, VarStruct,
+    )
+    _vt = _version_tuple(APP_VERSION)
+    WIN_VERSION_INFO = VSVersionInfo(
+        ffi=FixedFileInfo(
+            filevers=_vt,
+            prodvers=_vt,
+            mask=0x3F,
+            flags=0x0,
+            OS=0x40004,
+            fileType=0x1,
+            subtype=0x0,
+            date=(0, 0),
+        ),
+        kids=[
+            StringFileInfo([
+                StringTable("040904B0", [
+                    StringStruct("CompanyName", "FrozenProduction"),
+                    StringStruct("FileDescription", "Moodle Hermes — Moodle Material Sync"),
+                    StringStruct("FileVersion", APP_VERSION),
+                    StringStruct("InternalName", "MoodleHermes"),
+                    StringStruct("OriginalFilename", "MoodleHermes.exe"),
+                    StringStruct("ProductName", "Moodle Hermes"),
+                    StringStruct("ProductVersion", APP_VERSION),
+                ])
+            ]),
+            VarFileInfo([VarStruct("Translation", [1033, 1200])]),
+        ],
+    )
+
 # --- the UI, as data ------------------------------------------------------------------------
 # `moodle_hermes/app/main.py` resolves the page under <bundle>/moodle_hermes/app/ui, so this
 # destination is the contract with that function. tests/test_frozen_path.py pins the function side;
@@ -60,10 +97,12 @@ hiddenimports = [
     # The engine modules are reached through lazy imports in the CLI and the bridge.
     "moodle_hermes.engine.filing",
     "moodle_hermes.engine.pull",
+    "moodle_hermes._version",
     "moodle_hermes.browser",
     "moodle_hermes.config",
     "moodle_hermes.logging_setup",
     "moodle_hermes.paths",
+    "moodle_hermes.updates",
     "moodle_hermes.watchdog",
 ]
 hiddenimports += collect_submodules("playwright.sync_api")
@@ -119,6 +158,7 @@ exe = EXE(                                          # noqa: F821
     codesign_identity=None,
     entitlements_file=None,
     icon=str(ROOT / "assets" / "brand" / "icon.ico") if IS_WIN else None,
+    version=WIN_VERSION_INFO,
 )
 
 coll = COLLECT(                                     # noqa: F821

@@ -82,6 +82,7 @@ const S = {
   logLines: [],
   timer: null,
   preview: null,
+  rowFilter: "all",
   phase: "",              // the last run phase the page saw: drives the primary button's label
   settingsTab: "profiles",
   settingsDraft: null,
@@ -503,23 +504,64 @@ function toggleCourse(chip) {
   syncNavState();
 }
 
+function setRunBusy(busy, phase) {
+  const active = Boolean(busy);
+  const step3Busy = active && (phase === "preview" || phase === "syncing");
+  const coursesBusy = active && phase === "courses";
+  const loginBusy = active && phase === "login";
+  const step3 = $("view-step-3");
+  if (step3) step3.dataset.running = step3Busy ? "true" : "false";
+  if ($("p-run")) $("p-run").disabled = active;
+  if ($("p-preview")) $("p-preview").disabled = active;
+  if ($("p-refresh")) $("p-refresh").disabled = active;
+  if ($("c-refresh")) {
+    $("c-refresh").disabled = active;
+    const iconEl = $("c-refresh").querySelector(".i");
+    if (iconEl) iconEl.classList.toggle("spin", coursesBusy);
+  }
+  if ($("d-signin")) $("d-signin").disabled = loginBusy || (S.state && S.state.session && S.state.session.state === "ok");
+  if ($("se-signin")) $("se-signin").disabled = loginBusy;
+  if ($("p-cancel")) {
+    $("p-cancel").disabled = !step3Busy;
+    if (!step3Busy && $("p-cancel").lastElementChild) {
+      text($("p-cancel").lastElementChild, STR.syncing.cancel);
+    }
+  }
+  const heading = document.querySelector("#p-progress-card .card__title");
+  if (heading && step3Busy) {
+    text(heading, phase === "preview" ? STR.preview.running : STR.syncing.heading);
+  }
+}
+
+function isSyncDone(run, lastRun) {
+  const r = run || {};
+  if (r.phase !== "done") return false;
+  const kind = r.kind || (lastRun && lastRun.kind) || "";
+  if (kind) return kind === "syncing";
+  return Boolean(lastRun && lastRun.totals);
+}
+
 function renderRun(state) {
   const run = state.run || {};
   const preview = state.preview || S.preview;
   const busy = Boolean(run.running);
   S.phase = run.phase || "";
+  S.syncDone = isSyncDone(run, state.last_run);
 
-  show($("p-progress-card"), busy && run.phase === "syncing");
-  $("p-run").disabled = busy;
-  $("p-cancel").disabled = !busy;
+  show($("p-progress-card"), busy && (run.phase === "syncing" || run.phase === "preview"));
+  setRunBusy(busy, run.phase);
 
   const hasSyncTotals = Boolean(state.last_run && state.last_run.totals);
-  if (run.phase === "done" && (hasSyncTotals || preview)) {
+  if (S.syncDone && (hasSyncTotals || preview)) {
     show($("p-done-card"), true);
     show($("p-error"), false);
     show($("p-cancelled"), false);
     const totals = (state.last_run && state.last_run.totals) || totalsFromPreview(preview);
     text($("p-done-summary"), summaryLine(totals));
+    const freshCount = (totals.new || 0) + (totals.revised || 0);
+    const wasFiled = Boolean(state.last_run && state.last_run.filed);
+    show($("p-file-now"), freshCount > 0 && !wasFiled);
+    text($("p-filed"), wasFiled ? STR.done.filed : (freshCount > 0 ? STR.done.notFiled : ""));
   } else if (run.phase === "cancelled") {
     show($("p-cancelled"), true);
     show($("p-done-card"), false);
@@ -534,6 +576,17 @@ function renderRun(state) {
   }
 
   if (preview) renderPreview(preview);
+}
+
+function footerDoneLine(lastRun, totals) {
+  const sec = lastRun && typeof lastRun.elapsed_s === "number" ? lastRun.elapsed_s : null;
+  const bytes = lastRun && Number(lastRun.bytes) > 0 ? Number(lastRun.bytes) : 0;
+  if (sec != null && sec > 0) {
+    const seconds = sec.toFixed(1).replace(".", ",");
+    if (bytes > 0) return fill(STR.done.finishedInWithSize, { seconds, size: humanBytes(bytes) });
+    return fill(STR.done.finishedIn, { seconds });
+  }
+  return summaryLine(totals);
 }
 
 function totalsFromRun(lastRun) {
@@ -562,34 +615,66 @@ function totalsFromPreview(preview) {
 function renderPreview(preview) {
   S.preview = preview;
   const counts = preview.counts || {};
-  // Forecast vs result. After a sync the table lists what landed, so the heading says so; before
-  // one, or after a preview, it still describes what is about to happen.
-  const done = S.phase === "done";
+  // Forecast vs result. After a real sync the table lists what landed, so the heading says so;
+  // after a dry-run preview it still describes what is about to happen and keeps the primary CTA.
+  const done = Boolean(S.syncDone);
   text($("p-title"), done ? STR.preview.resultHeading : STR.preview.heading);
   text($("p-hint"), done ? STR.preview.resultHint : STR.preview.hint);
-  const strip = $("p-counts");
-  strip.replaceChildren();
-  for (const key of ["new", "revised", "unchanged", "skipped", "blind"]) {
-    if (!counts[key]) continue;
-    const item = el("span", null, `${resolve(`preview.counts.${key}`)} `);
-    item.append(el("b", null, counts[key]));
-    strip.append(item);
-  }
 
   const rows = preview.rows || [];
+  const availableKinds = new Set(rows.map((r) => r.kind));
+  if (S.rowFilter !== "all" && !availableKinds.has(S.rowFilter)) S.rowFilter = "all";
+
+  const strip = $("p-counts");
+  strip.replaceChildren();
+  if (availableKinds.size > 1) {
+    const allPill = el("button", "count-pill");
+    allPill.type = "button";
+    allPill.setAttribute("aria-pressed", S.rowFilter === "all" ? "true" : "false");
+    allPill.append(document.createTextNode(`${STR.preview.counts.all} `), el("b", null, rows.length));
+    allPill.addEventListener("click", () => { S.rowFilter = "all"; renderPreview(S.preview); });
+    strip.append(allPill);
+  }
+  for (const key of ["new", "revised", "unchanged", "skipped", "blind"]) {
+    if (!counts[key]) continue;
+    const filterable = key !== "unchanged" && availableKinds.has(key);
+    if (filterable) {
+      const pill = el("button", "count-pill");
+      pill.type = "button";
+      pill.setAttribute("aria-pressed", S.rowFilter === key ? "true" : "false");
+      pill.append(document.createTextNode(`${resolve(`preview.counts.${key}`)} `), el("b", null, counts[key]));
+      pill.addEventListener("click", () => {
+        S.rowFilter = S.rowFilter === key ? "all" : key;
+        renderPreview(S.preview);
+      });
+      strip.append(pill);
+    } else {
+      const item = el("span", "count-pill count-pill--static");
+      item.append(document.createTextNode(`${resolve(`preview.counts.${key}`)} `), el("b", null, counts[key]));
+      strip.append(item);
+    }
+  }
+
+  const visibleRows = S.rowFilter === "all" ? rows : rows.filter((r) => r.kind === S.rowFilter);
   const body = $("p-rows");
   body.replaceChildren();
-  for (const row of rows) {
+  const frag = document.createDocumentFragment();
+  for (const row of visibleRows) {
     const tr = el("tr");
-    tr.append(el("td", null, row.course));
-    tr.append(el("td", null, row.section));
-    tr.append(el("td", null, row.name));
+    const tdCourse = el("td", null, row.course);
+    tdCourse.title = row.course || "";
+    const tdSection = el("td", null, row.section);
+    tdSection.title = row.section || "";
+    const tdName = el("td", null, row.name);
+    tdName.title = row.name || "";
+    const tdSize = el("td", "col-size", row.size > 0 ? humanBytes(row.size) : "—");
     const kind = el("td", `kind kind--${row.kind}`, resolve(`preview.kind.${row.kind}`));
-    tr.append(kind);
-    body.append(tr);
+    tr.append(tdCourse, tdSection, tdName, tdSize, kind);
+    frag.append(tr);
   }
-  show($("p-empty"), rows.length === 0);
-  if (rows.length === 0) text($("p-empty"), STR.preview.empty);
+  body.append(frag);
+  show($("p-empty"), visibleRows.length === 0);
+  if (visibleRows.length === 0) text($("p-empty"), STR.preview.empty);
   const truncated = $("p-truncated");
   const over = rows.length >= 500;
   show(truncated, over);
@@ -597,11 +682,10 @@ function renderPreview(preview) {
 
   const total = (counts.new || 0) + (counts.revised || 0);
   const primary = $("p-run");
-  // The primary button is Sincronizar, always. Its label is the state: plain "Sincronizar" with no
-  // preview, "Sincronizar N itens" once a preview has counted them, "Sincronizar outra vez" after a
-  // finished run. It never becomes a preview button - that is `#p-preview`, a separate quiet
-  // control - because a preview is optional and the sync is not (28/11/2026).
-  if (S.phase === "done") {
+  // One primary CTA per view: once Pronto is visible with `Abrir _INBOX` as primary, demote
+  // "Sincronizar outra vez" to a secondary button so the screen has clear visual hierarchy.
+  primary.classList.toggle("btn--primary", !done);
+  if (done) {
     text(primary.lastElementChild, STR.done.again);
   } else if (total > 0) {
     text(primary.lastElementChild, total === 1 ? STR.preview.fileActionOne
@@ -611,41 +695,77 @@ function renderPreview(preview) {
   }
   primary.dataset.action = "sync";
   primary.disabled = Boolean(S.state && S.state.run && S.state.run.running);
-  // Nothing to redraw before a preview exists; a refresh is only meaningful against results.
-  show($("p-refresh"), Boolean(preview) && total === 0 && S.phase !== "done");
+  // Never show duplicate "Pré-visualizar" and "Atualizar" buttons side by side: after a 0-item
+  // preview, "Atualizar" replaces "Pré-visualizar" cleanly.
+  const showRefresh = Boolean(preview) && total === 0 && !done;
+  show($("p-refresh"), showRefresh);
+  show($("p-preview"), !showRefresh);
 }
 
+/* Diff-patch progress rows by course key so existing DOM nodes survive 400 ms poll ticks and
+ * GPU-composited scaleX transitions animate smoothly at 60 FPS instead of resetting every tick. */
 function renderProgress(progress) {
   const box = $("p-progress");
-  box.replaceChildren();
-  for (const item of progress || []) {
-    const row = el("div", "progress__row");
-    row.append(el("span", "progress__name", item.course));
-    row.append(el("span", "progress__n", fill(STR.syncing.perCourse,
-      { done: item.done, total: item.total })));
-    const bar = el("div", item.total ? "bar" : "bar bar--indeterminate");
-    const cell = el("div", "bar__fill");
-    if (item.total) {
-      // A CSS custom property set via CSSOM on the ELEMENT is still an inline style under
-      // `style-src 'self'`; use the <progress> element's own value instead - no style at all.
-      const pct = Math.floor((item.done / item.total) * 10) * 10;
-      bar.dataset.pct = String(Math.max(0, Math.min(100, pct)));
-    }
-    bar.append(cell);
-    row.append(bar);
-    row.setAttribute("aria-label", fill(STR.a11y.progressOf, { done: item.done, total: item.total }));
-    box.append(row);
+  const items = progress || [];
+  const wanted = new Set(items.map((item) => String(item.course)));
+  for (const child of [...box.children]) {
+    if (!wanted.has(child.dataset.course || "")) child.remove();
   }
+  const existing = new Map();
+  for (const child of box.children) existing.set(child.dataset.course || "", child);
+
+  const nearBottom = (box.scrollHeight - box.scrollTop - box.clientHeight) < 48;
+  let addedRow = false;
+
+  for (const item of items) {
+    const key = String(item.course);
+    let row = existing.get(key);
+    if (!row) {
+      row = el("div", "progress__row");
+      row.dataset.course = key;
+      const nameNode = el("span", "progress__name", key);
+      nameNode.title = key;
+      const countNode = el("span", "progress__n");
+      const bar = el("div", "bar");
+      bar.append(el("div", "bar__fill"));
+      row.append(nameNode, countNode, bar);
+      box.append(row);
+      addedRow = true;
+    }
+    text(row.children[1], fill(STR.syncing.perCourse, { done: item.done, total: item.total }));
+    const bar = row.children[2];
+    if (item.total > 0) {
+      bar.className = "bar";
+      const pct = Math.round(((item.done / item.total) * 100) / 5) * 5;
+      bar.dataset.pct = String(Math.max(0, Math.min(100, pct)));
+    } else if (item.finished) {
+      bar.className = "bar";
+      bar.dataset.pct = "100";
+    } else {
+      bar.className = "bar bar--indeterminate";
+      delete bar.dataset.pct;
+    }
+    row.setAttribute("aria-label", fill(STR.a11y.progressOf, { done: item.done, total: item.total }));
+  }
+  if (addedRow && nearBottom) box.scrollTop = box.scrollHeight;
 }
 
 /* ------------------------------------------------------------------ log */
+/* Append new lines incrementally via TextNode so a 2,000-line sync log never triggers full-buffer
+ * string concatenation or reflow on every 400 ms poll tick. */
 function appendLog(lines) {
   if (!lines || !lines.length) return;
-  S.logLines.push(...lines);
-  if (S.logLines.length > 4000) S.logLines = S.logLines.slice(-4000);
   const pre = $("log");
-  pre.textContent = S.logLines.join("\n");
-  pre.scrollTop = pre.scrollHeight;
+  const nearBottom = (pre.scrollHeight - pre.scrollTop - pre.clientHeight) < 36;
+  const prefix = S.logLines.length ? "\n" : "";
+  S.logLines.push(...lines);
+  if (S.logLines.length > 4000) {
+    S.logLines = S.logLines.slice(-4000);
+    pre.textContent = S.logLines.join("\n");
+  } else {
+    pre.append(document.createTextNode(prefix + lines.join("\n")));
+  }
+  if (nearBottom) pre.scrollTop = pre.scrollHeight;
   text($("drawer-n"), fill(STR.log.lines, { n: S.logLines.length }));
 }
 
@@ -727,18 +847,38 @@ async function tick() {
   renderProgress(result.progress);
 
   if (run.running) {
-    setStatus(fill(STR.syncing.waiting), "busy");
-    show($("p-progress-card"), run.phase === "syncing");
+    setRunBusy(true, run.phase);
+    if (run.course && run.total) {
+      setStatus(fill(STR.syncing.courseActive, {
+        name: run.course, done: run.done || 0, total: run.total,
+      }), "busy");
+    } else {
+      setStatus(run.phase === "preview" ? STR.preview.running : fill(STR.syncing.waiting), "busy");
+    }
+    show($("p-progress-card"), run.phase === "syncing" || run.phase === "preview");
     return;
   }
   stopPolling();
+  setRunBusy(false, run.phase);
   if (run.phase === "done") {
-    // `poll` carries the run's own totals; `preview` has been repainted as a RESULT (its `new`
-    // and `revised` are deliberately zero once the files are in), so reading the counts from it
-    // printed "0 novos · 0 revistos · 11 já tinhas" for a run that had just fetched 11 (28/11).
-    const totals = totalsFromRun(result.last_run) || totalsFromPreview(result.preview || S.preview);
-    setStatus(summaryLine(totals), "ok");
-    show($("p-done-card"), true);
+    S.syncDone = isSyncDone(run, result.last_run);
+    const kind = run.kind || (result.last_run && result.last_run.kind) || "";
+    if (S.syncDone) {
+      const totals = totalsFromRun(result.last_run) || totalsFromPreview(result.preview || S.preview);
+      setStatus(footerDoneLine(result.last_run, totals), "ok");
+      show($("p-done-card"), true);
+    } else if (kind === "login") {
+      setStatus(STR.session.active, "ok");
+      show($("p-done-card"), false);
+    } else if (kind === "courses") {
+      setStatus(STR.courses.refreshed, "ok");
+      show($("p-done-card"), false);
+    } else {
+      const counts = (result.preview && result.preview.counts) || {};
+      const pending = (counts.new || 0) + (counts.revised || 0);
+      setStatus(pending > 0 ? fill(STR.preview.fileAction, { n: pending }) : STR.preview.nothingNew, "ok");
+      show($("p-done-card"), false);
+    }
     show($("p-progress-card"), false);
   } else if (run.phase === "cancelled") {
     setStatus(STR.cancelled.heading, "warn");
@@ -793,9 +933,16 @@ async function startPreview() {
   show($("p-done-card"), false);
   show($("p-error"), false);
   show($("p-cancelled"), false);
+  setRunBusy(true, "preview");
+  show($("p-progress-card"), true);
   setStatus(STR.preview.running, "busy");
   const result = await call("preview", { course_ids: ids });
-  if (!result.ok) { handleError(result.error); return; }
+  if (!result.ok) {
+    setRunBusy(false, "");
+    show($("p-progress-card"), false);
+    handleError(result.error);
+    return;
+  }
   startPolling();
 }
 
@@ -806,24 +953,30 @@ async function startSync() {
   show($("p-done-card"), false);
   show($("p-error"), false);
   show($("p-cancelled"), false);
+  setRunBusy(true, "syncing");
   setStatus(fill(STR.syncing.waiting), "busy");
   const result = await call("sync", {
     course_ids: ids,
     auto_file: Boolean($("chk-auto-file") && $("chk-auto-file").checked),
   });
-  if (!result.ok) { handleError(result.error); return; }
+  if (!result.ok) {
+    setRunBusy(false, "");
+    handleError(result.error);
+    return;
+  }
   if (result.mode === "cached") {
     // The preview already answered: nothing new, so the bridge completed without opening a
     // browser. Say so in the footer and repaint, but do not start polling a run that never ran.
+    setRunBusy(false, "done");
     setStatus(STR.preview.nothingNew, "ok");
     await refresh();
     return;
   }
   // A targeted sync fetches exactly the items the preview counted; a full one crawls every UC.
+  show($("p-progress-card"), true);
   if (result.mode === "targeted") {
     setStatus(fill(STR.syncing.targeted, { n: result.targets || 0 }), "busy");
   } else {
-    show($("p-progress-card"), true);
     setStatus(fill(STR.syncing.waiting), "busy");
   }
   startPolling();
@@ -849,6 +1002,38 @@ async function doCancel() {
   $("p-cancel").disabled = true;
   text($("p-cancel").lastElementChild, STR.syncing.cancelling);
   await call("cancel");
+}
+
+async function doFileNow() {
+  const btn = $("p-file-now");
+  if (btn) btn.disabled = true;
+  setStatus(STR.done.filing, "busy");
+  const result = await call("file_now");
+  if (btn) btn.disabled = false;
+  if (!result.ok) { handleError(result.error); return; }
+  show($("p-file-now"), false);
+  text($("p-filed"), STR.done.filed);
+  setStatus(STR.done.filed, "ok");
+  await refresh();
+}
+
+async function doCheckUpdates() {
+  const btn = $("settings-check-update");
+  if (btn) btn.disabled = true;
+  settingsMessage(STR.settings.updates.checking, "");
+  const result = await call("check_updates");
+  if (btn) btn.disabled = false;
+  if (!result.ok) {
+    settingsMessage(errorMessage(result.error) || STR.settings.updates.failed, "error");
+    return;
+  }
+  if (result.update_available) {
+    settingsMessage(fill(STR.settings.updates.available, {
+      latest: result.latest, current: result.current,
+    }), "ok");
+  } else {
+    settingsMessage(fill(STR.settings.updates.upToDate, { version: result.current }), "ok");
+  }
 }
 
 async function openFolder(which) {
@@ -912,9 +1097,41 @@ function renderSettings() {
   $("s-year-custom").value = year === "auto" ? "" : year;
   $("s-year-custom").hidden = year === "auto";
 
+  text($("settings-version"), S.state && S.state.version ? `v${S.state.version}` : "");
+  const moodle = draft.moodle || {};
+  $("s-moodle-url").value = moodle.base_url || "";
+  $("s-moodle-url").placeholder = STR.settings.moodle.baseUrlPlaceholder;
+  renderIdpHosts();
+
   renderProfiles();
   renderRouting();
   renderSkip();
+}
+
+function renderIdpHosts() {
+  const box = $("s-idp-hosts");
+  box.replaceChildren();
+  const hosts = ((S.settingsDraft && S.settingsDraft.moodle) || {}).idp_hosts || [];
+  hosts.forEach((host) => {
+    const row = el("div", "row row--wrap s-row");
+    const input = el("input", "control grow");
+    input.type = "text";
+    input.value = host;
+    input.placeholder = STR.settings.moodle.idpPlaceholder;
+    input.dataset.idpHost = host;
+    input.setAttribute("aria-label", STR.settings.moodle.idpTitle);
+    const remove = el("button", "btn btn--quiet");
+    remove.type = "button";
+    remove.append(icon("trash"));
+    remove.setAttribute("aria-label", fill(STR.settings.moodle.idpRemoveOf, { host }));
+    remove.addEventListener("click", () => {
+      input.value = "";
+      input.hidden = true;
+      row.hidden = true;
+    });
+    row.append(input, remove);
+    box.append(row);
+  });
 }
 
 /* A profile row: name (editable), folder (read-only + picker), default radio, remove.
@@ -1090,12 +1307,19 @@ function collectSettings() {
   const yearSelect = $("s-year").value;
   const custom = ($("s-year-custom").value || "").trim();
   const year = yearSelect === "auto" ? "auto" : (/^\d{4}$/.test(custom) ? custom : "");
+  const idpHosts = [];
+  for (const input of document.querySelectorAll("[data-idp-host]")) {
+    if (input.hidden) continue;
+    const value = input.value.trim();
+    if (value) idpHosts.push(value);
+  }
+  const moodleUrl = ($("s-moodle-url").value || "").trim().replace(/\/+$/, "");
   const profiles = (S.profileDraft || []).map((profile) => ({
     name: (profile.name || "").trim(),
     uni_root: profile.uni_root || "",
     default: Boolean(profile.default),
   }));
-  return {
+  const payload = {
     routing,
     profiles,
     browser: {
@@ -1110,6 +1334,8 @@ function collectSettings() {
     },
     year: year || (draft.year || "auto"),
   };
+  if (moodleUrl) payload.moodle = { base_url: moodleUrl, idp_hosts: idpHosts };
+  return payload;
 }
 
 function settingsMessage(message, kind) {
@@ -1124,6 +1350,10 @@ async function saveSettings() {
   // field is clearer than a message in the footer (28/11/2026).
   const badProfile = payload.profiles.find((p) => !p.name || !p.uni_root);
   if (badProfile) { settingsMessage(STR.settings.profiles.needNameAndFolder, "error"); return; }
+  if (payload.moodle && !payload.moodle.base_url.startsWith("https://")) {
+    settingsMessage(STR.settings.moodle.urlInvalid, "error");
+    return;
+  }
   if (payload.year === "" ) { settingsMessage(STR.settings.yearInvalid, "error"); return; }
   if (!payload.profiles.some((p) => p.default)) {
     settingsMessage(STR.settings.profiles.needOne, "error");
@@ -1188,6 +1418,7 @@ function wire() {
   $("settings-close").addEventListener("click", closeSettings);
   $("settings-cancel").addEventListener("click", closeSettings);
   $("settings-save").addEventListener("click", saveSettings);
+  $("settings-check-update").addEventListener("click", doCheckUpdates);
 
   for (const tab of document.querySelectorAll(".tab")) {
     tab.addEventListener("click", () => selectTab(tab.dataset.tab));
@@ -1209,9 +1440,10 @@ function wire() {
   $("c-all").addEventListener("click", () => setAllSelected(true));
   $("c-none").addEventListener("click", () => setAllSelected(false));
   $("c-refresh").addEventListener("click", async () => {
+    setRunBusy(true, "courses");
     setStatus(STR.courses.refreshing, "busy");
     const result = await call("list_courses", { refresh: true });
-    if (!result.ok) { handleError(result.error); return; }
+    if (!result.ok) { setRunBusy(false, ""); handleError(result.error); return; }
     startPolling();
   });
 
@@ -1228,6 +1460,7 @@ function wire() {
   });
   $("p-cancel").addEventListener("click", doCancel);
   $("p-open-inbox").addEventListener("click", () => openFolder("inbox"));
+  $("p-file-now").addEventListener("click", doFileNow);
   $("p-open-classes").addEventListener("click", () => openFolder("classes"));
   $("p-error-logs").addEventListener("click", () => { openDrawer(true); openFolder("logs"); });
   $("lc-logs").addEventListener("click", () => { openDrawer(true); openFolder("logs"); });
@@ -1295,6 +1528,24 @@ function wire() {
     codeInput.focus();
   });
 
+  $("s-idp-add").addEventListener("click", () => {
+    const box = $("s-idp-hosts");
+    const row = el("div", "row row--wrap s-row");
+    const input = el("input", "control grow");
+    input.type = "text";
+    input.placeholder = STR.settings.moodle.idpPlaceholder;
+    input.dataset.idpHost = "";
+    input.setAttribute("aria-label", STR.settings.moodle.idpTitle);
+    const remove = el("button", "btn btn--quiet");
+    remove.type = "button";
+    remove.append(icon("trash"));
+    remove.setAttribute("aria-label", STR.settings.moodle.idpRemove);
+    remove.addEventListener("click", () => row.remove());
+    row.append(input, remove);
+    box.append(row);
+    input.focus();
+  });
+
   $("s-skip-add").addEventListener("click", () => {
     const box = $("s-skip");
     const row = el("div", "row row--wrap s-row");
@@ -1327,7 +1578,22 @@ function wire() {
 
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && !$("settings").hidden) { closeSettings(); return; }
-    if (event.key === "Escape" && $("drawer").dataset.open === "true") openDrawer(false);
+    if (event.key === "Escape" && $("drawer").dataset.open === "true") { openDrawer(false); return; }
+    if ((event.ctrlKey || event.metaKey) && event.key === ",") {
+      event.preventDefault();
+      if ($("settings").hidden) openSettings();
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "l") {
+      event.preventDefault();
+      openDrawer($("drawer").dataset.open !== "true");
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && event.key === "Enter"
+        && S.view === "step-3" && $("settings").hidden && !$("p-run").disabled) {
+      event.preventDefault();
+      startSync();
+    }
   });
 
   $("fr-start").addEventListener("click", async () => {

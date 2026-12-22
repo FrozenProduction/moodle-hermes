@@ -75,10 +75,17 @@ Write-Step "repo      : $Root"
 Write-Step "spec      : $Spec"
 Write-Step "output    : $AppDir"
 
-# --- 1. Python 3.12, never the system interpreter -------------------------------------------
+# --- 1. Python 3.12, never an arbitrary interpreter -----------------------------------------
 Write-Head '1/5  Python 3.12'
 $py312 = $null
 try { $py312 = & py -3.12 -c "import sys; print(sys.executable)" 2>$null } catch { $py312 = $null }
+if (-not $py312) {
+    # Fallback for CI runners (e.g. actions/setup-python) where Python 3.12 is on PATH without py.exe registration.
+    try {
+        $cand = & python -c "import sys; print(sys.executable if sys.version_info[:2] == (3, 12) else '')" 2>$null
+        if ($cand) { $py312 = $cand.Trim() }
+    } catch { $py312 = $null }
+}
 if (-not $py312) {
     Write-Host ''
     Write-Host 'FAIL  Python 3.12 is not installed (a newer interpreter alone is not enough).' -ForegroundColor Red
@@ -198,7 +205,7 @@ $UiBundle = Join-Path $Internal 'moodle_hermes\app\ui'
 
 if (-not (Test-Path $ExeOut)) { Fail "the executable was not produced: $ExeOut" }
 
-$requiredUi = @('index.html', 'app.css', 'app.js', 'strings.js', 'icons\LICENSE.md')
+$requiredUi = @('index.html', 'app.css', 'app.js', 'strings.js', 'icons\LICENSE.md', 'icons\logo-64.png')
 foreach ($name in $requiredUi) {
     $path = Join-Path $UiBundle $name
     if (-not (Test-Path $path -PathType Leaf)) { Fail "the bundle is missing $name" @("expected: $path") }

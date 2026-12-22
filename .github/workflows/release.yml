@@ -1,0 +1,51 @@
+name: Release Windows Build
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify tag matches package version
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}".TrimStart("v")
+          $env:PYTHONPATH = "src"
+          $ver = python -c "import moodle_hermes; print(moodle_hermes.__version__)"
+          if ($tag -ne $ver) {
+            throw "Git tag ($tag) does not match moodle_hermes.__version__ ($ver)"
+          }
+
+      - name: Build and verify Windows bundle
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1
+
+      - name: Package portable ZIP and SHA256
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $zip = "MoodleHermes-$tag-win64.zip"
+          Compress-Archive -Path "dist\MoodleHermes\*" -DestinationPath $zip -Force
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  $zip" | Out-File -Encoding ascii "$zip.sha256"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            MoodleHermes-${{ github.ref_name }}-win64.zip
+            MoodleHermes-${{ github.ref_name }}-win64.zip.sha256

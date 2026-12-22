@@ -265,11 +265,11 @@ class TestTheSettingsSheetDoesNotJump:
 
     def test_all_four_tabs_are_in_the_same_body_and_only_one_shows(self):
         panels = re.findall(r'role="tabpanel" id="(panel-[a-z]+)"', HTML)
-        assert panels == ["panel-profiles", "panel-routing", "panel-browser", "panel-sync"], panels
+        assert panels == ["panel-profiles", "panel-moodle", "panel-routing", "panel-browser", "panel-sync"], panels
         body = HTML.split('<div class="sheet__body">', 1)[1].split('<div class="sheet__foot">', 1)[0]
         for panel in panels:
             assert f'id="{panel}"' in body, f"{panel} is outside the scrolling body"
-        assert body.count(" hidden") == 3, "exactly one tab may be visible at a time"
+        assert body.count(" hidden") == len(panels) - 1, "exactly one tab may be visible at a time"
 
     def test_every_tab_is_one_stack_so_the_columns_line_up(self):
         """A tab not built on `.stack` would place its labels at a different inset."""

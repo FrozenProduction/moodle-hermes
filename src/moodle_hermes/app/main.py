@@ -9,8 +9,7 @@ WHY `file://` AND NOT A LOCAL SERVER
     listening socket any local process can talk to. pywebview only starts its Bottle server when a
     window URL is a bare local path; for a `file://` URL it calls `is_local_url()` -> False and lets
     WebView2 navigate the document directly. So the page is a file, the bridge is
-    `window.chrome.webview.postMessage`, and nothing is exposed on the network. Verified on the real
-    Windows host with scripts/probe-webview.ps1 (4/4 checks).
+    `window.chrome.webview.postMessage`, and nothing is exposed on the network.
 """
 from __future__ import annotations
 

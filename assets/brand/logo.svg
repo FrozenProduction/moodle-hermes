@@ -1,17 +1,56 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="t">
-  <title id="t">Moodle Hermes — Chegada</title>
-  <!-- An inbox tile whose open mouth is an envelope, with one sheet dropping in.
-       256 canvas, 24-unit keyline (content box 208). One mass; the mouth and the gap under
-       the sheet are cut by fill-rule="evenodd". No text, no stroke: the whole mark is a fill,
-       so every export is rasterised straight from this file and the silhouette is identical
-       from 16 px to 1024 px.
-       Palette: brand base #007A48, top-lit same-hue gradient #0B8E56 -> #007A48
-       (OKLCH L* 57.01 -> 50.98, a 6.0 L* spread; both stops >= 3:1 on #F3F3F3 and #202020). -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none">
   <defs>
-    <linearGradient id="chegada" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#0B8E56"/>
-      <stop offset="1" stop-color="#007A48"/>
+    <linearGradient id="mh-back" x1="128" y1="24" x2="128" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6FE09F"/>
+      <stop offset="100%" stop-color="#3AC488"/>
+    </linearGradient>
+    <linearGradient id="mh-mid" x1="128" y1="44" x2="128" y2="132" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#C6EED8"/>
+      <stop offset="100%" stop-color="#9BD9B8"/>
+    </linearGradient>
+    <linearGradient id="mh-page" x1="128" y1="62" x2="128" y2="164" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E7F4EE"/>
+    </linearGradient>
+    <linearGradient id="mh-inner" x1="128" y1="80" x2="128" y2="152" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E8C69"/>
+      <stop offset="100%" stop-color="#0D5844"/>
+    </linearGradient>
+    <linearGradient id="mh-leg-l" x1="48" y1="104" x2="88" y2="232" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2BB673"/>
+      <stop offset="100%" stop-color="#1A9E65"/>
+    </linearGradient>
+    <linearGradient id="mh-leg-r" x1="168" y1="104" x2="210" y2="232" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#179476"/>
+      <stop offset="100%" stop-color="#0D7961"/>
+    </linearGradient>
+    <linearGradient id="mh-front" x1="36" y1="104" x2="220" y2="190" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#45D783"/>
+      <stop offset="50%" stop-color="#28BD7F"/>
+      <stop offset="100%" stop-color="#1FA88A"/>
     </linearGradient>
   </defs>
-  <path fill="url(#chegada)" fill-rule="evenodd" d="M180 72L185.097 72.25L190.145 72.999L195.095 74.239L199.9 75.958L204.513 78.14L208.89 80.764L212.988 83.803L216.77 87.23L220.197 91.012L223.236 95.11L225.86 99.487L228.042 104.1L229.761 108.905L231.001 113.855L231.75 118.903L232 124L232 180L231.75 185.097L231.001 190.145L229.761 195.095L228.042 199.9L225.86 204.513L223.236 208.89L220.197 212.988L216.77 216.77L212.988 220.197L208.89 223.236L204.513 225.86L199.9 228.042L195.095 229.761L190.145 231.001L185.097 231.75L180 232L76 232L70.903 231.75L65.855 231.001L60.905 229.761L56.1 228.042L51.487 225.86L47.11 223.236L43.012 220.197L39.23 216.77L35.803 212.988L32.764 208.89L30.14 204.513L27.958 199.9L26.239 195.095L24.999 190.145L24.25 185.097L24 180L24 124L24.25 118.903L24.999 113.855L26.239 108.905L27.958 104.1L30.14 99.487L32.764 95.11L35.803 91.012L39.23 87.23L43.012 83.803L47.11 80.764L51.487 78.14L56.1 75.958L60.905 74.239L65.855 72.999L70.903 72.25L76 72Z M24 72L128 164L232 72Z M141 24L141.882 24.043L142.756 24.173L143.613 24.388L144.444 24.685L145.243 25.063L146 25.517L146.71 26.043L147.364 26.636L147.957 27.29L148.483 28L148.937 28.757L149.315 29.556L149.612 30.387L149.827 31.244L149.957 32.118L150 33L150 87L149.957 87.882L149.827 88.756L149.612 89.613L149.315 90.444L148.937 91.243L148.483 92L147.957 92.71L147.364 93.364L146.71 93.957L146 94.483L145.243 94.937L144.444 95.315L143.613 95.612L142.756 95.827L141.882 95.957L141 96L115 96L114.118 95.957L113.244 95.827L112.387 95.612L111.556 95.315L110.757 94.937L110 94.483L109.29 93.957L108.636 93.364L108.043 92.71L107.517 92L107.063 91.243L106.685 90.444L106.388 89.613L106.173 88.756L106.043 87.882L106 87L106 33L106.043 32.118L106.173 31.244L106.388 30.387L106.685 29.556L107.063 28.757L107.517 28L108.043 27.29L108.636 26.636L109.29 26.043L110 25.517L110.757 25.063L111.556 24.685L112.387 24.388L113.244 24.173L114.118 24.043L115 24Z"/>
+
+  <!-- Tray back & inside depth -->
+  <path d="M40 108 L62 84 C66 80 71 78 77 78 H179 C185 78 190 80 194 84 L216 108 V162 H40 Z" fill="url(#mh-inner)"/>
+
+  <!-- Stacked sheets inside the M-folder -->
+  <rect x="78" y="24" width="100" height="84" rx="10" fill="url(#mh-back)"/>
+  <rect x="64" y="42" width="104" height="86" rx="10" fill="url(#mh-mid)"/>
+  <rect x="132" y="60" width="60" height="72" rx="9" fill="#32BF7B"/>
+
+  <!-- Foreground white document sheet with folded corner -->
+  <path d="M76 70 C76 64 81 59 87 59 H150 L177 86 V154 C177 160 172 165 166 165 H87 C81 165 76 160 76 154 Z" fill="url(#mh-page)"/>
+  <path d="M150 59 V77 C150 82 154 86 159 86 H177 Z" fill="#D4EFE2"/>
+  <rect x="92" y="83" width="38" height="6" rx="3" fill="#BFE2D0"/>
+  <rect x="92" y="106" width="70" height="6" rx="3" fill="#BFE2D0"/>
+  <rect x="92" y="121" width="70" height="6" rx="3" fill="#BFE2D0"/>
+  <rect x="92" y="136" width="48" height="6" rx="3" fill="#BFE2D0"/>
+
+  <!-- M-folder legs -->
+  <path d="M36 112 H88 V220 C88 228 82 234 74 234 H50 C42 234 36 228 36 220 Z" fill="url(#mh-leg-l)"/>
+  <path d="M168 112 H220 V220 C220 228 214 234 206 234 H182 C174 234 168 228 168 220 Z" fill="url(#mh-leg-r)"/>
+
+  <!-- Front emerald M ribbon -->
+  <path d="M36 112 C36 102 44 96 54 96 H66 C79 96 90 103 98 114 L120 144 C124 149 132 149 136 144 L158 114 C166 103 177 96 190 96 H202 C212 96 220 102 220 112 C220 127 210 137 196 140 C186 142 178 147 171 156 L142 195 C135 204 121 204 114 195 L85 156 C78 147 70 142 60 140 C46 137 36 127 36 112 Z" fill="url(#mh-front)"/>
 </svg>

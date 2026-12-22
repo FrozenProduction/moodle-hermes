@@ -1,5 +1,8 @@
-"""Moodle Hermes: pull Moodle material into a Hermes uni/ folder."""
+"""Moodle Hermes: pull Moodle material into a structured uni/ folder."""
 from __future__ import annotations
 
-__version__ = "1.0.0"
+from ._version import __version__, version_tuple
+
 APP_NAME = "Moodle Hermes"
+
+__all__ = ["APP_NAME", "__version__", "version_tuple"]

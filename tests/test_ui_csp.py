@@ -175,13 +175,10 @@ class TestIcons:
         assert "Public domain" in licence or "CC0" in licence
 
     def test_every_line_icon_is_a_24_grid_current_colour_svg(self):
-        """The 24 UI icons. logo.svg is excluded: it is the brand mark on a 256 grid, copied
-        from assets/brand/logo.svg and used as a CSS mask, so it has no colour of its own."""
+        """All 26 UI line icons share a 24x24 currentColor stroke grid."""
         paths = sorted((UI / "icons").glob("*.svg"))
-        assert len(paths) == 27, [p.name for p in paths]
+        assert len(paths) == 26, [p.name for p in paths]
         for path in paths:
-            if path.name == "logo.svg":
-                continue
             body = path.read_text(encoding="utf-8")
             assert 'viewBox="0 0 24 24"' in body, path.name
             assert "currentColor" in body, path.name
@@ -189,9 +186,9 @@ class TestIcons:
             assert "fill=\"none\"" in body, path.name
 
     def test_the_bundled_logo_is_byte_identical_to_the_master(self):
-        master = UI.parents[3] / "assets" / "brand" / "logo.svg"
-        assert (UI / "icons" / "logo.svg").read_bytes() == master.read_bytes(), \
-            "ui/icons/logo.svg drifted from assets/brand/logo.svg"
+        master = UI.parents[3] / "assets" / "brand" / "png" / "logo-64.png"
+        assert (UI / "icons" / "logo-64.png").read_bytes() == master.read_bytes(), \
+            "ui/icons/logo-64.png drifted from assets/brand/png/logo-64.png"
 
 
 class TestContrast:

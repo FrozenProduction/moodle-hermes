@@ -12,7 +12,7 @@
 <meta name="color-scheme" content="light dark">
 <title>Moodle Hermes</title>
 <link rel="stylesheet" href="app.css">
-<link rel="icon" href="icons/logo.svg" type="image/svg+xml">
+<link rel="icon" href="icons/logo-64.png" type="image/png">
 </head>
 <body>
 <!--
@@ -336,17 +336,18 @@
           </div>
 
           <div class="stack">
-            <p class="counts" id="p-counts"></p>
+            <div class="counts" id="p-counts" role="group" aria-label="Filtros"></div>
             <div class="table-wrap">
               <table class="table">
                 <colgroup>
-                  <col class="c-course"><col class="c-section"><col class="c-name"><col class="c-kind">
+                  <col class="c-course"><col class="c-section"><col class="c-name"><col class="c-size"><col class="c-kind">
                 </colgroup>
                 <thead>
                   <tr>
                     <th scope="col" data-str="preview.tableHead.course">UC</th>
                     <th scope="col" data-str="preview.tableHead.section">Aula</th>
                     <th scope="col" data-str="preview.tableHead.name">Ficheiro</th>
+                    <th scope="col" class="col-size" data-str="preview.tableHead.size">Tamanho</th>
                     <th scope="col" data-str="preview.tableHead.kind">O quê</th>
                   </tr>
                 </thead>
@@ -397,6 +398,10 @@
             <button class="btn btn--primary" id="p-open-inbox" type="button">
               <span class="i btn__icon" data-icon="inbox" aria-hidden="true"></span>
               <span data-str="done.openInbox">Abrir _INBOX</span>
+            </button>
+            <button class="btn" id="p-file-now" type="button" hidden>
+              <span class="i btn__icon" data-icon="folder" aria-hidden="true"></span>
+              <span data-str="done.fileNow">Arrumar nas UCs</span>
             </button>
             <button class="btn" id="p-open-classes" type="button"
                     data-str="done.openClasses"></button>
@@ -475,6 +480,8 @@
     <div class="tabs" role="tablist" aria-label="Definições">
       <button class="tab" role="tab" id="tab-profiles" aria-selected="true"
               aria-controls="panel-profiles" data-tab="profiles" data-str="settings.tabs.profiles"></button>
+      <button class="tab" role="tab" id="tab-moodle" aria-selected="false"
+              aria-controls="panel-moodle" data-tab="moodle" data-str="settings.tabs.moodle"></button>
       <button class="tab" role="tab" id="tab-routing" aria-selected="false"
               aria-controls="panel-routing" data-tab="routing" data-str="settings.tabs.routing"></button>
       <button class="tab" role="tab" id="tab-browser" aria-selected="false"
@@ -490,6 +497,24 @@
           <div class="row">
             <button class="btn" id="s-profile-add" type="button"
                     data-str="settings.profiles.add"></button>
+          </div>
+        </div>
+      </div>
+      <div role="tabpanel" id="panel-moodle" aria-labelledby="tab-moodle" hidden>
+        <div class="stack stack--loose">
+          <p class="small muted" data-str="settings.moodle.hint"></p>
+          <div class="field">
+            <label class="field__label" for="s-moodle-url" data-str="settings.moodle.baseUrl"></label>
+            <input class="control" id="s-moodle-url" type="url">
+          </div>
+          <div class="field">
+            <span class="field__label" data-str="settings.moodle.idpTitle"></span>
+            <p class="small muted" data-str="settings.moodle.idpHint"></p>
+            <div id="s-idp-hosts" class="stack stack--tight"></div>
+            <div class="row">
+              <button class="btn" id="s-idp-add" type="button"
+                      data-str="settings.moodle.idpAdd"></button>
+            </div>
           </div>
         </div>
       </div>
@@ -575,8 +600,10 @@
       </div>
     </div>
     <div class="sheet__foot">
-      <span class="small" id="settings-msg" role="status" aria-live="polite"></span>
-      <span class="grow"></span>
+      <span class="small muted nowrap" id="settings-version"></span>
+      <button class="btn btn--quiet" id="settings-check-update" type="button"
+              data-str="settings.updates.check"></button>
+      <span class="small grow" id="settings-msg" role="status" aria-live="polite"></span>
       <button class="btn" id="settings-cancel" type="button" data-str="app.cancel"></button>
       <button class="btn btn--primary" id="settings-save" type="button"
               data-str="app.save"></button>

@@ -42,17 +42,21 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import email.utils
 import hashlib
 import json
 import os
+import random
 import re
 import shutil
 import sys
+import tempfile
 import time
 import unicodedata
 from pathlib import Path
 from urllib.parse import urlsplit, unquote, urljoin
 
+from .. import browser as _browser
 from .. import config as _config
 from ..paths import (PathEscape, UniPaths, resolve_relative, safe_join,
                      sanitize_folder, sanitize_name)
@@ -86,15 +90,11 @@ if sys.stdout is None or sys.stderr is None:
         sys.stderr = _NullStream()
 
 # A PT filename printed to a cp1252 console raises UnicodeEncodeError and would kill the run
-# halfway through a course. Replace instead of dying (07/11/2026).
+# halfway through a course. Replace instead of dying.
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 except Exception:
     pass
-
-# A stale __pycache__/*.pyc silently executes OLD code: on 24/11 a cached moodle_pull.pyc had no
-# clean_url() at all, so the 18/11 merged-link fix never took effect while every check looked green.
-sys.dont_write_bytecode = True
 
 # --- the seams ---------------------------------------------------------------------------------
 # Everything below is DERIVED from a config, never hardcoded. `configure()` is the only writer;
@@ -172,105 +172,25 @@ OWN_HOSTS: list[str] = []                  # set by configure(); read by the pag
 _browser_paths: list[str] = []
 _configured = False
 
-# Where the tool must never think a course lives: unchanged from v1.
-#
-# ORDER IS A PRODUCT DECISION, FIRST MATCH WINS. Brave and Chrome are installed on purpose; Edge
-# ships with Windows whether the user wants it or not. On the first real smoke test `auto` picked
-# `edge` on a machine where Brave was installed and signed in (28/11/2026). Edge stays last.
-INSTALLED_BROWSER_NAMES = (
-    ("brave", "BraveSoftware/Brave-Browser/Application/brave.exe"),
-    ("chrome", "Google/Chrome/Application/chrome.exe"),
-    ("edge", "Microsoft/Edge/Application/msedge.exe"),
-)
-
-# The name a person reads. The page must never print "edge encontrado" mid-sentence.
-BROWSER_LABELS = {"brave": "Brave", "chrome": "Chrome", "edge": "Edge", "custom": "Browser"}
+INSTALLED_BROWSER_NAMES = _browser.INSTALLED
+BROWSER_LABELS = _browser.DISPLAY_NAMES
+_ACTIVE_EPHEMERAL_PROFILE: Path | None = None
 
 
 def browser_label(name: str) -> str:
-    """`edge` -> `Edge`. An unknown name is capitalised rather than shown raw."""
-    if not name:
-        return ""
-    return BROWSER_LABELS.get(name.lower(), name[:1].upper() + name[1:])
-
-
-def _win_dirs() -> tuple[Path, ...]:
-    """The two install roots, from the environment. Empty off Windows."""
-    out = []
-    for var in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
-        value = os.environ.get(var)
-        if value:
-            out.append(Path(value))
-    return tuple(out)
-
-
-def _registry_app_paths() -> list[str]:
-    """`App Paths` is where Windows records an installed browser. Only on Windows."""
-    if os.name != "nt":
-        return []
-    try:
-        import winreg
-    except ImportError:
-        return []
-    found: list[str] = []
-    for exe in ("msedge.exe", "chrome.exe", "brave.exe"):
-        for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
-            try:
-                key = winreg.OpenKey(hive, rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe}")
-            except OSError:
-                continue
-            try:
-                value = winreg.QueryValue(key, None)
-            except OSError:
-                value = ""
-            finally:
-                key.Close()
-            if value:
-                found.append(value)
-    return found
+    """`edge` -> `Edge`. Delegates to browser.display_name()."""
+    return _browser.display_name(name)
 
 
 def browser_candidates(preferred: str = "auto",
                        explicit: str | None = None) -> list[str]:
-    """Installed browsers, best first. Built from the environment and the registry, not literals.
-
-    `explicit` wins outright: a user who names an executable is not second-guessed.
-    """
-    if explicit:
-        return [explicit]
-    roots = _win_dirs()
-    env_override = os.environ.get("LOCALAPPDATA")
-    paths: list[str] = []
-    order = list(INSTALLED_BROWSER_NAMES)
-    if preferred != "auto":
-        order.sort(key=lambda pair: pair[0] != preferred)     # preferred first, then the rest
-    for _, rel in order:
-        for root in roots:
-            candidate = root / rel
-            if candidate.exists() and str(candidate) not in paths:
-                paths.append(str(candidate))
-    if env_override:                       # Brave/Chrome also install per-user
-        for name, rel in order:
-            per_user = Path(env_override) / rel
-            if per_user.exists() and str(per_user) not in paths:
-                paths.append(str(per_user))
-    for value in _registry_app_paths():
-        if value not in paths and Path(value).exists():
-            paths.append(value)
-    return paths
+    """Installed browsers, preferred first. Delegates to browser.candidates()."""
+    return _browser.candidates(preferred=preferred, explicit=explicit)
 
 
 def found_browser(preferred: str = "auto", explicit: str | None = None) -> tuple[str, str]:
-    """(name, path) of the first usable browser, or ("", "") when none is installed."""
-    if explicit:
-        return (Path(explicit).stem or "custom"), explicit
-    for path in browser_candidates(preferred):
-        stem = Path(path).name.lower()
-        for name, _ in INSTALLED_BROWSER_NAMES:
-            if name in stem:
-                return name, path
-        return "custom", path
-    return "", ""
+    """(name, path) of the first usable browser, or ('', ''). Delegates to browser.find_executable()."""
+    return _browser.find_executable(preferred=preferred, explicit=explicit)
 
 
 def configure(*, cfg: dict | None = None, uni_root: Path | str | None = None,
@@ -281,7 +201,7 @@ def configure(*, cfg: dict | None = None, uni_root: Path | str | None = None,
     caller can log "where" without re-deriving them.
     """
     global UNI, STAGING, SYNC_JSON, CACHE_JSON, MD5_CACHE_JSON, COURSES_JSON, DOWNLOADS, PROFILE
-    global MOODLE, CLASSES, IDP_HOSTS, IGNORE_COURSES, NOT_WORTH_URL, SKIP_OWN_SUBMISSIONS, EXTRA_MD5_ROOTS
+    global YEAR, MOODLE, CLASSES, IDP_HOSTS, IGNORE_COURSES, NOT_WORTH_URL, SKIP_OWN_SUBMISSIONS, EXTRA_MD5_ROOTS
     global BROWSER_EXECUTABLE, SESSION_MODE, DELAY_S, CANCEL, _browser_paths, _configured
     global OWN_HOSTS
 
@@ -306,6 +226,8 @@ def configure(*, cfg: dict | None = None, uni_root: Path | str | None = None,
     MOODLE = (moodle.get("base_url") or "").rstrip("/")
     IDP_HOSTS = tuple(h.strip().lower() for h in (moodle.get("idp_hosts") or []) if h.strip())
     CLASSES = dict(cfg.get("routing") or {})
+    raw_year = cfg.get("year")
+    YEAR = None if raw_year in (None, "", "auto") else str(raw_year).strip()
 
     sync = cfg.get("sync") or {}
     NOT_WORTH_URL = tuple(sync.get("skip_url_patterns") or [])
@@ -441,11 +363,20 @@ def class_folder(name):
         return ""
     want = _norm(stem)
     try:
-        for d in (UNI / "classes").iterdir():
-            if d.is_dir() and _norm(d.name) == want:
-                return d.name
+        dirs = [d for d in (UNI / "classes").iterdir() if d.is_dir()]
     except OSError:
-        pass
+        return ""
+    for d in dirs:
+        if _norm(d.name) == want:
+            return d.name
+    # Unambiguous whole-phrase match: if Moodle adds a year/prefix/suffix to a course title next
+    # semester (e.g. "2728 - Inteligência Artificial - TP"), still route when exactly one folder fits.
+    partial = [
+        d.name for d in dirs
+        if len(_norm(d.name)) >= 5 and re.search(rf"\b{re.escape(_norm(d.name))}\b", want)
+    ]
+    if len(partial) == 1:
+        return partial[0]
     return ""
 
 
@@ -498,17 +429,24 @@ def need_playwright():
 
 
 def open_context(p, headless, state=None):
-    """The installed browser first, so nothing has to be downloaded; bundled chromium only as a
-    fallback. The profile lives in the app's own directory, never inside uni/."""
-    PROFILE.mkdir(parents=True, exist_ok=True)
+    """Launch the user's installed browser first (never downloads Chromium).
+
+    Honours SESSION_MODE:
+      - 'ephemeral': uses a fresh temporary directory removed in close_context().
+      - 'persistent': uses the app's data profile and prunes Chromium caches in close_context().
+    """
+    global _PIDS_BEFORE, BROWSER_PIDS, _ACTIVE_EPHEMERAL_PROFILE
+    if SESSION_MODE == "ephemeral":
+        active_profile = Path(tempfile.mkdtemp(prefix="moodle-hermes-profile-"))
+        _ACTIVE_EPHEMERAL_PROFILE = active_profile
+    else:
+        active_profile = PROFILE
+        active_profile.mkdir(parents=True, exist_ok=True)
+        _ACTIVE_EPHEMERAL_PROFILE = None
     DOWNLOADS.mkdir(parents=True, exist_ok=True)
     opts = {"headless": headless, "viewport": {"width": 1400, "height": 900},
             "args": ["--disable-gpu"],   # headless still costs GPU memory: keep it for the user's apps
             "downloads_path": str(DOWNLOADS)}
-    # NOTE: launch_persistent_context has no storage_state argument in Playwright 1.64 - passing it
-    # is a TypeError. The profile directory IS the cookie jar, and --login now continues into the
-    # scan in the same live session, so nothing else is needed (25/10).
-    global _PIDS_BEFORE, BROWSER_PIDS
     from ..watchdog import descendants
     _PIDS_BEFORE = set(descendants())          # everything above us right now
     exe = next((e for e in (_browser_paths or []) if Path(e).exists()), "")
@@ -517,10 +455,10 @@ def open_context(p, headless, state=None):
         exe = exe if Path(exe).exists() else ""
     if exe:
         print(f"  browser: {Path(exe).name} ({exe})")
-        ctx = p.chromium.launch_persistent_context(str(PROFILE), executable_path=exe, **opts)
+        ctx = p.chromium.launch_persistent_context(str(active_profile), executable_path=exe, **opts)
     else:
         print("  browser: playwright's own chromium (no installed browser found)")
-        ctx = p.chromium.launch_persistent_context(str(PROFILE), **opts)
+        ctx = p.chromium.launch_persistent_context(str(active_profile), **opts)
     # A reused profile restores its previous tabs, which looked like "the bat opens five pages".
     extra = ctx.pages[1:]
     for page in extra:
@@ -531,11 +469,26 @@ def open_context(p, headless, state=None):
     if extra:
         print(f"  closed {len(extra)} restored tab(s)")
     # Remember what we spawned, so a cancel has something precise to kill and never touches a
-    # browser the user opened themselves. The marker is our own profile path: chromium puts it on
-    # every process of the tree, and the user's browser carries a different one.
+    # browser the user opened themselves. The marker is our own profile path.
     from ..watchdog import browser_processes
-    BROWSER_PIDS = browser_processes(_PIDS_BEFORE, str(PROFILE))
+    BROWSER_PIDS = browser_processes(_PIDS_BEFORE, str(active_profile))
     return ctx
+
+
+def close_context(ctx) -> None:
+    """Close the browser context and clean up caches or ephemeral profile directories."""
+    global _ACTIVE_EPHEMERAL_PROFILE, BROWSER_PIDS
+    try:
+        ctx.close()
+    except Exception:
+        pass
+    BROWSER_PIDS = []
+    if _ACTIVE_EPHEMERAL_PROFILE is not None:
+        tmp = _ACTIVE_EPHEMERAL_PROFILE
+        _ACTIVE_EPHEMERAL_PROFILE = None
+        shutil.rmtree(tmp, ignore_errors=True)
+    elif PROFILE.exists():
+        _browser.prune_cache(PROFILE)
 
 
 def capture_cookies(ctx) -> list[dict]:
@@ -707,11 +660,33 @@ class Unreachable(RuntimeError):
     SystemExit it escaped the per-course loop and killed the run with a busy status (audit 09/11)."""
 
 
-def goto(page, url, tries=2):
-    """A wrong address must read as a wrong address, not as a Python traceback."""
+def _parse_retry_after(value: str | None) -> float | None:
+    """Parse an HTTP Retry-After header (seconds or HTTP-date), clamped to [1, 30] seconds."""
+    if not value:
+        return None
+    text = str(value).strip()
+    if text.isdigit():
+        return max(1.0, min(30.0, float(text)))
+    try:
+        dt = email.utils.parsedate_to_datetime(text)
+        wait = dt.timestamp() - time.time()
+        return max(1.0, min(30.0, wait))
+    except (TypeError, ValueError):
+        return None
+
+
+def goto(page, url, tries=3):
+    """Navigate safely with Retry-After / 429 / 503 backoff and clear error messages."""
     for attempt in range(1, tries + 1):
         try:
-            return page.goto(url, wait_until="domcontentloaded", timeout=60000)
+            resp = page.goto(url, wait_until="domcontentloaded", timeout=60000)
+            if resp is not None and resp.status in (429, 503) and attempt < tries:
+                retry_s = _parse_retry_after((resp.headers or {}).get("retry-after"))
+                wait = retry_s if retry_s is not None else min(16.0, (2 ** attempt) * random.uniform(0.6, 1.2))
+                print(f"  ! HTTP {resp.status} (rate limit / busy) — backing off {wait:.1f}s")
+                time.sleep(wait)
+                continue
+            return resp
         except Exception as exc:
             msg = str(exc).splitlines()[0]
             if "ERR_NAME_NOT_RESOLVED" in msg:
@@ -721,7 +696,7 @@ def goto(page, url, tries=2):
             if attempt == tries:
                 print(f"\n  could not reach {url}: {msg[:160]}")
                 raise Unreachable(f"cannot reach {url}: {msg[:160]}") from None
-            time.sleep(1)
+            time.sleep(min(8.0, attempt * random.uniform(0.8, 1.4)))
 
 
 def academic_year(today=None):
@@ -756,19 +731,21 @@ def _year_in(url: str) -> str:
 
 
 def find_base(page, year=None):
-    """The year folder the courses live in: /2627/ = 2026-2027.
+    """The year folder the courses live in (e.g. /2627/), or MOODLE itself for root-mounted sites.
 
-    Each academic year is a SEPARATE Moodle with its own session cookie, so a bounce to the IdP is
-    not "wrong year" - it means that folder exists and wants a login. Only a 404 disqualifies a year.
-    Treating the bounce as a fallback is what silently used the previous year twice (25/10).
+    Each academic year may be a SEPARATE Moodle with its own session cookie, so a bounce to the IdP
+    is not "wrong year" - it means that folder exists and wants a login. Only a 404 disqualifies a
+    year. When the portal uses no year subfolders at all, fall back cleanly to MOODLE root.
     """
+    if year is None and re.search(r"/\d{4}$", MOODLE):
+        return MOODLE
     want = year or academic_year()
     resp = goto(page, f"{MOODLE}/{want}/")
     if resp is None or resp.status != 404:
         return f"{MOODLE}/{want}"
 
-    # That year does not exist yet: take whatever the portal advertises, highest first.
-    goto(page, MOODLE + "/")
+    # That year does not exist yet (or this Moodle does not use year folders): inspect the portal root.
+    resp_root = goto(page, MOODLE + "/")
     years = set()
     for a in page.locator("a[href]").all():
         try:
@@ -782,7 +759,11 @@ def find_base(page, year=None):
     m = _year_in(page.url or "")
     if m:
         years.add(m)
-    return f"{MOODLE}/{max(years)}" if years else f"{MOODLE}/{want}"
+    if years:
+        return f"{MOODLE}/{max(years)}"
+    if resp_root is None or resp_root.status < 400:
+        return MOODLE
+    return f"{MOODLE}/{want}"
 
 
 USER_SEL = ('#username, input[name="j_username"], input[name="username"], input[type="email"], '
@@ -832,7 +813,7 @@ def cmd_login(sync_playwright, also_courses=False, non_interactive: bool = False
         if "Web Application Firewall" in (page.title() or ""):
             print("  the site's firewall refused this browser. Close it and run it again - the real")
             print("  Brave usually gets through; a second attempt often does.")
-            ctx.close()
+            close_context(ctx)
             raise SystemExit(3)
         base = find_base(page, YEAR)
         print(f"  base   : {base}")
@@ -847,7 +828,7 @@ def cmd_login(sync_playwright, also_courses=False, non_interactive: bool = False
         except NoConsole:
             print("\n  no console to wait on: sign in in the window that just opened, then run")
             print("  the app or `moodle-hermes courses` again.")
-            ctx.close()
+            close_context(ctx)
             return 2
         input("\nWhen the dashboard is showing, come back here and press Enter... ")
         resp = goto(page, base + "/my/")
@@ -860,8 +841,10 @@ def cmd_login(sync_playwright, also_courses=False, non_interactive: bool = False
         if ok:
             if also_courses:
                 print("\nContinuing in the SAME browser session - no second login needed...\n")
-                return scan_courses(page, base)
-        ctx.close()
+                res = scan_courses(page, base)
+                close_context(ctx)
+                return res
+        close_context(ctx)
         return 0 if ok else 2
 
 
@@ -921,7 +904,12 @@ def wait_courses(page, timeout_ms=25000):
     reading the DOM on domcontentloaded sees that shell, finds only the site course in the nav, and
     reports one course out of nine (07/11/2026). Wait for the real cards.
     """
-    sel = '[data-region="course-view-content"] a[href*="/course/view.php"]'
+    sel = (
+        '[data-region="course-view-content"] a[href*="/course/view.php"], '
+        '[data-region="courses-view"] a[href*="/course/view.php"], '
+        '.course-listitem a[href*="/course/view.php"], '
+        '.dashboard-card a[href*="/course/view.php"]'
+    )
     try:
         page.wait_for_function("s => document.querySelectorAll(s).length > 0", arg=sel, timeout=timeout_ms)
     except Exception:
@@ -950,22 +938,36 @@ def course_count_shown(page):
         return 0
 
 
-def all_course_links(page, base, verbose=True):
-    """Union of the two dashboard views, plus the course catalogue when the dashboard looks empty.
+def all_course_links(page, base, verbose=True, dump_pages=False):
+    """Read enrolled courses from the dashboard, falling back to grouping=all and the catalogue.
 
-    my/courses.php hides courses moved out of view / not yet started unless grouping=all; a run that
-    trusts the default view can silently sync one course out of five.
+    Only dumps raw HTML to .hermes/moodle-inspect/ when `dump_pages=True` (explicit `inspect`),
+    skips reloading /my/courses.php when the caller is already on it, and skips the second dashboard
+    navigation when the first view already lists every declared UC.
     """
     found = {}
     for i, path in enumerate(("/my/courses.php", "/my/courses.php?grouping=all")):
+        cur_url = ""
         try:
-            resp = goto(page, base + path)
-        except (SystemExit, Unreachable):
-            continue
-        if not is_logged_in(page, resp):
-            continue
+            cur_url = page.url or ""
+        except Exception:
+            cur_url = ""
+        already_here = (
+            i == 0
+            and cur_url.rstrip("/").endswith("/my/courses.php")
+            and "grouping=" not in cur_url
+            and is_logged_in(page, None)
+        )
+        if not already_here:
+            try:
+                resp = goto(page, base + path)
+            except (SystemExit, Unreachable):
+                continue
+            if not is_logged_in(page, resp):
+                continue
         wait_courses(page)
-        dump(page, "dashboard" + ("-all" if i else ""))
+        if dump_pages:
+            dump(page, "dashboard" + ("-all" if i else ""))
         links = course_links(page)
         declared = course_count_shown(page)
         if verbose:
@@ -976,12 +978,15 @@ def all_course_links(page, base, verbose=True):
                       f"the block may have paginated")
         for c in links:
             found.setdefault(c["url"], c)
+        if i == 0 and declared and len(links) >= declared:
+            break
     if len(found) < 2:
         if verbose:
             print("  the dashboard shows almost nothing - trying the course catalogue")
         try:
             goto(page, base + "/course/index.php")
-            dump(page, "catalogue")
+            if dump_pages:
+                dump(page, "catalogue")
             for c in course_links(page):
                 found.setdefault(c["url"], c)
             if verbose:
@@ -991,16 +996,18 @@ def all_course_links(page, base, verbose=True):
     return list(found.values())
 
 
-def scan_courses(page, base):
-    """The inventory itself. Split out so --login can continue straight into it, in the same live
-    browser session - which is the only thing that reliably survives the SAML cookie being a
-    session cookie (25/10)."""
+def scan_courses(page, base, fast: bool = False):
+    """List enrolled courses and (unless `fast=True`) count direct file links in each."""
     resp = goto(page, base + "/my/courses.php")
     if not is_logged_in(page, resp):
-        print("not logged in (or the IdP session expired). Run moodle-login.bat again.")
+        print("not logged in (or the IdP session expired). Sign in again via `moodle-hermes login` or the app.")
         return 2
     courses = all_course_links(page, base)
     print(f"courses found: {len(courses)}\n")
+    if fast:
+        save_course_inventory(courses)
+        print(f"written: {COURSES_JSON}")
+        return 0
     report = []
     for i, c in enumerate(courses, 1):
         goto(page, c["url"])
@@ -1019,14 +1026,14 @@ def scan_courses(page, base):
         print(f"     files: {n}   folder guess: {guess or '?'}")
         report.append({"name": c["name"], "url": c["url"], "files": n,
                        "class_short": guess, "sample": sample[:5]})
-        time.sleep(0.4)
+        time.sleep(0.35 * random.uniform(0.8, 1.2))
     COURSES_JSON.parent.mkdir(parents=True, exist_ok=True)
     COURSES_JSON.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"\nwritten: {COURSES_JSON}")
     return 0
 
 
-def cmd_courses(sync_playwright, non_interactive: bool = False, cookies=None):
+def cmd_courses(sync_playwright, non_interactive: bool = False, cookies=None, fast: bool = False):
     """List the courses. `cookies` are the in-RAM session cookies a login just captured.
 
     Returns 2 - not a traceback - when there is no session: the page then shows its own
@@ -1038,13 +1045,12 @@ def cmd_courses(sync_playwright, non_interactive: bool = False, cookies=None):
             if cookies:
                 inject_cookies(ctx, cookies)
             page = ctx.new_page()
-            goto(page, f"{MOODLE}/{YEAR or academic_year()}/")
             base = find_base(page, YEAR)
             print(f"  base   : {base}")
-            code = scan_courses(page, base)
+            code = scan_courses(page, base, fast=fast)
             return code
         finally:
-            ctx.close()
+            close_context(ctx)
 
 
 def cmd_where(sync_playwright):
@@ -1052,28 +1058,30 @@ def cmd_where(sync_playwright):
     paths = ("/", "/my/", "/moodle/", "/login/index.php", "/moodle/login/index.php", "/user/profile.php")
     with sync_playwright() as p:
         ctx = open_context(p, headless=True)
-        page = ctx.new_page()
-        for path in paths:
-            try:
-                resp = page.goto(MOODLE + path, wait_until="domcontentloaded", timeout=45000)
-                code = resp.status if resp else "?"
-            except Exception as exc:
-                print(f"  {path:24} ERROR {str(exc).splitlines()[0][:70]}")
-                continue
-            try:
-                title = (page.title() or "")[:70]
-            except Exception:
-                title = ""
-            print(f"  {path:24} {code}  {title}")
-            if path == "/":
-                hrefs = []
-                for a in page.locator("a[href]").all()[:40]:
-                    try:
-                        hrefs.append((a.get_attribute("href") or "")[:70])
-                    except Exception:
-                        pass
-                print("    links on / :", hrefs[:12])
-        ctx.close()
+        try:
+            page = ctx.new_page()
+            for path in paths:
+                try:
+                    resp = page.goto(MOODLE + path, wait_until="domcontentloaded", timeout=45000)
+                    code = resp.status if resp else "?"
+                except Exception as exc:
+                    print(f"  {path:24} ERROR {str(exc).splitlines()[0][:70]}")
+                    continue
+                try:
+                    title = (page.title() or "")[:70]
+                except Exception:
+                    title = ""
+                print(f"  {path:24} {code}  {title}")
+                if path == "/":
+                    hrefs = []
+                    for a in page.locator("a[href]").all()[:40]:
+                        try:
+                            hrefs.append((a.get_attribute("href") or "")[:70])
+                        except Exception:
+                            pass
+                    print("    links on / :", hrefs[:12])
+        finally:
+            close_context(ctx)
         return 0
 
 
@@ -1219,7 +1227,10 @@ RESOLVE_JS = r"""async (u) => {
     const r = await fetch(u, {redirect: 'follow', credentials: 'include', signal: ac.signal});
     const out = {url: r.url, status: r.status,
                  ctype: (r.headers.get('content-type') || '').toLowerCase(),
-                 cd: (r.headers.get('content-disposition') || '')};
+                 cd: (r.headers.get('content-disposition') || ''),
+                 len: (r.headers.get('content-length') || ''),
+                 lm: (r.headers.get('last-modified') || ''),
+                 etag: (r.headers.get('etag') || '')};
     ac.abort();                     // headers only: the bytes are fetched on purpose, later
     return out;
   } catch (e) { return {url: '', status: 0, ctype: '', error: String(e)}; }
@@ -1240,7 +1251,10 @@ def url_name(url):
     return safe_name(unquote((url or "").split("?")[0].rstrip("/").split("/")[-1]))
 
 
-SECTIONS_JS = r"""([ownHosts]) => Array.from(document.querySelectorAll('li.section')).map((s, i) => {
+SECTIONS_JS = r"""([ownHosts]) => {
+  const all = Array.from(document.querySelectorAll('li.section, [data-for="section"], .course-section'));
+  const top = all.filter(el => !all.some(other => other !== el && other.contains(el)));
+  return top.map((s, i) => {
   const h = s.querySelector('.sectionname, h3, .section-title');
   const name = ((h && h.innerText) || '').trim().split('\n')[0].slice(0, 80);
   const mods = [], modTitles = {};
@@ -1264,92 +1278,237 @@ SECTIONS_JS = r"""([ownHosts]) => Array.from(document.querySelectorAll('li.secti
   });
   const text = (s.innerText || '').replace(/\r/g, '').split('\n').map(l => l.trimEnd()).join('\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, 6000);
   return {name: name.trim() || ('section-' + i), mods: mods, mod_titles: modTitles, links: links, text: text};
-})"""
+  });
+}"""
 
-BATCH_RESOLVE_JS = r"""async ([urls, concurrency]) => {
+BATCH_RESOLVE_JS = r"""async ([urls, ownHosts, concurrency, delayMs]) => {
   const out = {};
-  let idx = 0;
-  const workers = Array.from({length: Math.min(concurrency || 5, urls.length)}, async () => {
-    while (idx < urls.length) {
+  const hosts = Array.isArray(ownHosts) ? ownHosts : [];
+  let idx = 0, backoffUntil = 0, wafTripped = false;
+  const baseDelay = Math.max(0, Number(delayMs) || 0);
+  const sleep = (ms) => ms > 0 ? new Promise(res => setTimeout(res, ms)) : Promise.resolve();
+  const parseRetry = (h) => {
+    if (!h) return 0;
+    const n = Number(h);
+    if (Number.isFinite(n) && n > 0) return Math.min(30000, Math.max(1000, n * 1000));
+    const ts = Date.parse(h);
+    return Number.isFinite(ts) ? Math.min(30000, Math.max(1000, ts - Date.now())) : 0;
+  };
+  const workers = Array.from({length: Math.min(concurrency || 3, urls.length)}, async () => {
+    while (idx < urls.length && !wafTripped) {
       const u = urls[idx++];
       try {
         if (new URL(u, document.baseURI).host !== location.host) { out[u] = {url: '', status: 0, ctype: ''}; continue; }
       } catch (e) { out[u] = {url: '', status: 0, ctype: ''}; continue; }
-      const ac = new AbortController();
-      try {
-        const r = await fetch(u, {redirect: 'follow', credentials: 'include', signal: ac.signal});
-        out[u] = {url: r.url, status: r.status, ctype: (r.headers.get('content-type') || '').toLowerCase(), cd: (r.headers.get('content-disposition') || '')};
-        ac.abort();
-      } catch (e) { out[u] = {url: '', status: 0, ctype: ''}; }
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const wait = backoffUntil - Date.now();
+        if (wait > 0) await sleep(wait);
+        const ac = new AbortController();
+        try {
+          const r = await fetch(u, {redirect: 'follow', credentials: 'include', signal: ac.signal});
+          if (r.status === 429 || r.status === 503) {
+            const ra = parseRetry(r.headers.get('retry-after')) || Math.min(16000, (1200 * (2 ** attempt)) * (0.6 + Math.random() * 0.6));
+            ac.abort();
+            backoffUntil = Math.max(backoffUntil, Date.now() + ra);
+            if (attempt < 2) continue;
+            out[u] = {url: '', status: r.status, ctype: '', rate_limited: true};
+            break;
+          }
+          if (r.status === 403) {
+            ac.abort();
+            wafTripped = true;
+            out[u] = {url: '', status: 403, ctype: '', waf: true};
+            break;
+          }
+          const ctype = (r.headers.get('content-type') || '').toLowerCase();
+          let sameHost = false;
+          try { sameHost = new URL(r.url).host === location.host; } catch (e) {}
+          if (r.ok && ctype.includes('text/html') && sameHost) {
+            // HTML-wrapped /mod/resource/ (embed/popup/open display mode): parse right here so we
+            // avoid aborting and falling back to a slow sequential page.goto() navigation.
+            const html = await r.text();
+            const doc = new DOMParser().parseFromString(html, 'text/html');
+            if ((doc.title || '').includes('Web Application Firewall')) {
+              wafTripped = true;
+              out[u] = {url: r.url, status: 403, ctype, ok: false, waf: true};
+              break;
+            }
+            const tEl = doc.querySelector('.page-header-headings h1, .page-header-headings, h1');
+            const title = ((tEl && tEl.textContent) || doc.title || '').trim().split('\n')[0].slice(0, 120);
+            const root = doc.querySelector('#region-main, [role="main"]') || doc.body;
+            const ext = [], seenExt = new Set();
+            const files = [], seenFiles = new Set();
+            if (root) {
+              root.querySelectorAll('a[href^="http"]').forEach(a => {
+                const h = a.getAttribute('href') || '';
+                if (!/^https?:/i.test(h) || h.indexOf('pluginfile.php') !== -1) return;
+                if (h.indexOf(location.host) !== -1 || hosts.some(x => h.indexOf(x) !== -1)) return;
+                if (!seenExt.has(h)) { seenExt.add(h); ext.push({url: h.slice(0, 500), label: (a.textContent || '').trim().split('\n')[0].slice(0, 90)}); }
+              });
+              root.querySelectorAll('a[href],img[src],source[src],object[data],embed[src],iframe[src]').forEach(el => {
+                const v = el.getAttribute('href') || el.getAttribute('src') || el.getAttribute('data') || '';
+                if (v.indexOf('pluginfile.php') === -1 || v.indexOf('/user/icon/') !== -1) return;
+                try {
+                  const abs = new URL(v, r.url).href;
+                  if (!seenFiles.has(abs)) { seenFiles.add(abs); files.push(abs); }
+                } catch (e) {}
+              });
+            }
+            out[u] = {url: r.url, status: r.status, ctype, ok: true, title, text: '', ext, files};
+            break;
+          }
+          out[u] = {
+            url: r.url, status: r.status,
+            ctype,
+            cd: (r.headers.get('content-disposition') || ''),
+            len: (r.headers.get('content-length') || ''),
+            lm: (r.headers.get('last-modified') || ''),
+            etag: (r.headers.get('etag') || ''),
+          };
+          ac.abort();
+          break;
+        } catch (e) {
+          out[u] = {url: '', status: 0, ctype: ''};
+          break;
+        }
+      }
+      if (baseDelay > 0 && idx < urls.length && !wafTripped) {
+        await sleep(baseDelay * (0.75 + Math.random() * 0.5));
+      }
     }
   });
   await Promise.all(workers);
   return out;
 }"""
 
-BATCH_HEAD_JS = r"""async ([urls, concurrency]) => {
+BATCH_HEAD_JS = r"""async ([urls, concurrency, delayMs]) => {
   const out = {};
-  let idx = 0;
-  const workers = Array.from({length: Math.min(concurrency || 5, urls.length)}, async () => {
-    while (idx < urls.length) {
+  let idx = 0, backoffUntil = 0, wafTripped = false;
+  const baseDelay = Math.max(0, Number(delayMs) || 0);
+  const sleep = (ms) => ms > 0 ? new Promise(res => setTimeout(res, ms)) : Promise.resolve();
+  const parseRetry = (h) => {
+    if (!h) return 0;
+    const n = Number(h);
+    if (Number.isFinite(n) && n > 0) return Math.min(30000, Math.max(1000, n * 1000));
+    const ts = Date.parse(h);
+    return Number.isFinite(ts) ? Math.min(30000, Math.max(1000, ts - Date.now())) : 0;
+  };
+  const workers = Array.from({length: Math.min(concurrency || 3, urls.length)}, async () => {
+    while (idx < urls.length && !wafTripped) {
       const u = urls[idx++];
       try {
         if (new URL(u, document.baseURI).host !== location.host) { out[u] = {status: 0}; continue; }
-        const r = await fetch(u, {method: 'HEAD', credentials: 'include'});
-        out[u] = r.ok ? {status: r.status, len: r.headers.get('content-length') || '', lm: r.headers.get('last-modified') || '', etag: r.headers.get('etag') || ''} : {status: r.status};
-      } catch (e) { out[u] = {status: 0}; }
+      } catch (e) { out[u] = {status: 0}; continue; }
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const wait = backoffUntil - Date.now();
+        if (wait > 0) await sleep(wait);
+        try {
+          const r = await fetch(u, {method: 'HEAD', credentials: 'include'});
+          if (r.status === 429 || r.status === 503) {
+            const ra = parseRetry(r.headers.get('retry-after')) || Math.min(16000, (1200 * (2 ** attempt)) * (0.6 + Math.random() * 0.6));
+            backoffUntil = Math.max(backoffUntil, Date.now() + ra);
+            if (attempt < 2) continue;
+            out[u] = {status: r.status, rate_limited: true};
+            break;
+          }
+          if (r.status === 403) { wafTripped = true; out[u] = {status: 403, waf: true}; break; }
+          out[u] = r.ok ? {
+            status: r.status,
+            ctype: (r.headers.get('content-type') || '').toLowerCase(),
+            cd: r.headers.get('content-disposition') || '',
+            len: r.headers.get('content-length') || '',
+            lm: r.headers.get('last-modified') || '',
+            etag: r.headers.get('etag') || '',
+          } : {status: r.status};
+          break;
+        } catch (e) { out[u] = {status: 0}; break; }
+      }
+      if (baseDelay > 0 && idx < urls.length && !wafTripped) {
+        await sleep(baseDelay * (0.75 + Math.random() * 0.5));
+      }
     }
   });
   await Promise.all(workers);
   return out;
 }"""
 
-FETCH_MOD_JS = r"""async ([urls, ownHosts, concurrency]) => {
+FETCH_MOD_JS = r"""async ([urls, ownHosts, concurrency, delayMs]) => {
   const out = {};
-  let idx = 0;
-  const workers = Array.from({length: Math.min(concurrency || 4, urls.length)}, async () => {
-    while (idx < urls.length) {
+  let idx = 0, backoffUntil = 0, wafTripped = false;
+  const baseDelay = Math.max(0, Number(delayMs) || 0);
+  const sleep = (ms) => ms > 0 ? new Promise(res => setTimeout(res, ms)) : Promise.resolve();
+  const parseRetry = (h) => {
+    if (!h) return 0;
+    const n = Number(h);
+    if (Number.isFinite(n) && n > 0) return Math.min(30000, Math.max(1000, n * 1000));
+    const ts = Date.parse(h);
+    return Number.isFinite(ts) ? Math.min(30000, Math.max(1000, ts - Date.now())) : 0;
+  };
+  const workers = Array.from({length: Math.min(concurrency || 2, urls.length)}, async () => {
+    while (idx < urls.length && !wafTripped) {
       const u = urls[idx++];
       try {
         if (new URL(u, document.baseURI).host !== location.host) { out[u] = {ok: false}; continue; }
-        const r = await fetch(u, {redirect: 'follow', credentials: 'include'});
-        const ctype = (r.headers.get('content-type') || '').toLowerCase();
-        if (!r.ok || !ctype.includes('text/html') || new URL(r.url).host !== location.host) {
-          out[u] = {ok: false}; continue;
-        }
-        const html = await r.text();
-        const doc = new DOMParser().parseFromString(html, 'text/html');
-        if ((doc.title || '').includes('Web Application Firewall')) { out[u] = {ok: false}; continue; }
-        const tEl = doc.querySelector('.page-header-headings h1, .page-header-headings, h1');
-        const title = ((tEl && tEl.textContent) || doc.title || '').trim().split('\n')[0].slice(0, 120);
-        const root = doc.querySelector('#region-main, [role="main"]') || doc.body;
-        const ext = [], seenExt = new Set();
-        const files = [], seenFiles = new Set();
-        if (root) {
-          root.querySelectorAll('a[href^="http"]').forEach(a => {
-            const h = a.getAttribute('href') || '';
-            if (!/^https?:/i.test(h) || h.indexOf('pluginfile.php') !== -1) return;
-            if (h.indexOf(location.host) !== -1 || ownHosts.some(x => h.indexOf(x) !== -1)) return;
-            if (!seenExt.has(h)) { seenExt.add(h); ext.push({url: h.slice(0, 500), label: (a.textContent || '').trim().split('\n')[0].slice(0, 90)}); }
-          });
-          root.querySelectorAll('a[href],img[src],source[src],object[data],embed[src],iframe[src]').forEach(el => {
-            const v = el.getAttribute('href') || el.getAttribute('src') || el.getAttribute('data') || '';
-            if (v.indexOf('pluginfile.php') === -1 || v.indexOf('/user/icon/') !== -1) return;
-            try {
-              const abs = new URL(v, r.url).href;
-              if (!seenFiles.has(abs)) { seenFiles.add(abs); files.push(abs); }
-            } catch (e) {}
-          });
-        }
-        const textRoot = doc.querySelector('#page-content, #region-main, [role="main"]') || doc.body;
-        let text = '';
-        if (textRoot) {
-          const clone = textRoot.cloneNode(true);
-          clone.querySelectorAll('[data-region="courseindex"], .courseindex, .drawer, #nav-drawer, nav, .breadcrumb').forEach(n => n.remove());
-          text = (clone.textContent || '').replace(/\r/g, '').split('\n').map(l => l.trimEnd()).join('\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, 20000);
-        }
-        out[u] = {ok: true, title, text, ext, files};
-      } catch (e) { out[u] = {ok: false}; }
+      } catch (e) { out[u] = {ok: false}; continue; }
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const wait = backoffUntil - Date.now();
+        if (wait > 0) await sleep(wait);
+        try {
+          const r = await fetch(u, {redirect: 'follow', credentials: 'include'});
+          if (r.status === 429 || r.status === 503) {
+            const ra = parseRetry(r.headers.get('retry-after')) || Math.min(16000, (1200 * (2 ** attempt)) * (0.6 + Math.random() * 0.6));
+            backoffUntil = Math.max(backoffUntil, Date.now() + ra);
+            if (attempt < 2) continue;
+            out[u] = {ok: false, rate_limited: true};
+            break;
+          }
+          if (r.status === 403) { wafTripped = true; out[u] = {ok: false, waf: true}; break; }
+          const ctype = (r.headers.get('content-type') || '').toLowerCase();
+          if (!r.ok || !ctype.includes('text/html') || new URL(r.url).host !== location.host) {
+            out[u] = {ok: false}; break;
+          }
+          const html = await r.text();
+          const doc = new DOMParser().parseFromString(html, 'text/html');
+          if ((doc.title || '').includes('Web Application Firewall')) {
+            wafTripped = true;
+            out[u] = {ok: false, waf: true};
+            break;
+          }
+          const tEl = doc.querySelector('.page-header-headings h1, .page-header-headings, h1');
+          const title = ((tEl && tEl.textContent) || doc.title || '').trim().split('\n')[0].slice(0, 120);
+          const root = doc.querySelector('#region-main, [role="main"]') || doc.body;
+          const ext = [], seenExt = new Set();
+          const files = [], seenFiles = new Set();
+          if (root) {
+            root.querySelectorAll('a[href^="http"]').forEach(a => {
+              const h = a.getAttribute('href') || '';
+              if (!/^https?:/i.test(h) || h.indexOf('pluginfile.php') !== -1) return;
+              if (h.indexOf(location.host) !== -1 || ownHosts.some(x => h.indexOf(x) !== -1)) return;
+              if (!seenExt.has(h)) { seenExt.add(h); ext.push({url: h.slice(0, 500), label: (a.textContent || '').trim().split('\n')[0].slice(0, 90)}); }
+            });
+            root.querySelectorAll('a[href],img[src],source[src],object[data],embed[src],iframe[src]').forEach(el => {
+              const v = el.getAttribute('href') || el.getAttribute('src') || el.getAttribute('data') || '';
+              if (v.indexOf('pluginfile.php') === -1 || v.indexOf('/user/icon/') !== -1) return;
+              try {
+                const abs = new URL(v, r.url).href;
+                if (!seenFiles.has(abs)) { seenFiles.add(abs); files.push(abs); }
+              } catch (e) {}
+            });
+          }
+          const textRoot = doc.querySelector('#page-content, #region-main, [role="main"]') || doc.body;
+          let text = '';
+          if (textRoot) {
+            const clone = textRoot.cloneNode(true);
+            clone.querySelectorAll('[data-region="courseindex"], .courseindex, .drawer, #nav-drawer, nav, .breadcrumb').forEach(n => n.remove());
+            text = (clone.textContent || '').replace(/\r/g, '').split('\n').map(l => l.trimEnd()).join('\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, 20000);
+          }
+          out[u] = {ok: true, title, text, ext, files};
+          break;
+        } catch (e) { out[u] = {ok: false}; break; }
+      }
+      if (baseDelay > 0 && idx < urls.length && !wafTripped) {
+        await sleep(baseDelay * (0.75 + Math.random() * 0.5));
+      }
     }
   });
   await Promise.all(workers);
@@ -1659,9 +1818,9 @@ REQUEST_ACTIONS = ("downloaded", "revised", "would-download")
 
 
 def sleep_between(action, delay):
-    """Wait the polite interval, but only after an action that actually hit the network."""
+    """Wait a polite jittered interval, only after an action that actually hit the network."""
     if delay and action in REQUEST_ACTIONS:
-        time.sleep(delay)
+        time.sleep(float(delay) * random.uniform(0.8, 1.2))
 
 
 DOWNLOAD_TIMEOUT_MS = 25000      # a link that never becomes a file must not stall the run
@@ -1762,6 +1921,31 @@ def looks_like_html(path):
     return head.startswith(b"<!doctype html") or head.startswith(b"<html")
 
 
+def _existing_in_class(where: dict, name: str) -> Path | None:
+    """Locate an already-filed copy of `name` inside this course's class tree (including subfolders)."""
+    class_dir = where.get("class_dir")
+    if class_dir and (class_dir / name).exists():
+        return class_dir / name
+    seen = where.get("seen") or {}
+    if not seen:
+        return None
+    class_root = class_dir.parent if class_dir else None
+    for existing in seen.values():
+        if not isinstance(existing, Path) or existing.name != name:
+            continue
+        if class_root is not None:
+            try:
+                existing.relative_to(class_root)
+                return existing
+            except ValueError:
+                continue
+        elif STAGING == existing or STAGING in existing.parents:
+            continue
+        else:
+            return existing
+    return None
+
+
 def _store(download, url, where, dry, section):
     """File one finished Download into the staging tree. Returns the record."""
     rec = {"section": section, "url": (url or "").split("?")[0]}
@@ -1792,17 +1976,18 @@ def _store(download, url, where, dry, section):
         rec.update(action="duplicate" if inside_staging else "already-saved", exists_as=rel(hit))
         return rec
 
-    # Same name in the class folder with different bytes = the teacher REVISED the deck. It is
-    # still new material, so it is staged, and the record says which file it is a newer version of.
-    class_dir = where.get("class_dir")
-    if class_dir and (class_dir / name).exists():
+    # Same name in the class folder (or any subfolder like materia/ or avaliacao/) with different
+    # bytes = the teacher REVISED the deck. It is still new material, so it is staged, and the
+    # record says which file it is a newer version of.
+    existing_copy = _existing_in_class(where, name)
+    if existing_copy and existing_copy.exists():
         try:
-            differs = md5_file(class_dir / name) != md5
+            differs = md5_file(existing_copy) != md5
         except OSError:
             differs = True
         if differs:
             rec["revised"] = name
-            rec["supersedes"] = rel(class_dir / name)
+            rec["supersedes"] = rel(existing_copy)
 
     dest_dir = where["dest"]
     target = dest_dir / name
@@ -1819,17 +2004,23 @@ def _store(download, url, where, dry, section):
     if dry:
         rec["action"] = "would-download"
         return rec
-    # Atomic (§3E-7): save next to the target as .part, re-check the md5 we measured, then
-    # os.replace. A crash or a cancel mid-save leaves a .part, never a short file under the real
-    # name that the next run would treat as "already have it".
+    # Single-pass atomic copy + MD5 verification: stream Playwright's completed temp file into
+    # `.part` while hashing on the fly (leaving Playwright's temp file untouched for its internal
+    # bookkeeping), verify MD5 + size, then os.replace. Cuts disk I/O in half compared to save_as + re-hash.
     part = target.with_name(target.name + ".part")
     try:
         dest_dir.mkdir(parents=True, exist_ok=True)
-        download.save_as(str(part))
-        if cancel_requested():
-            raise Cancelled("cancelled while saving")
-        if md5_file(part) != md5:
-            raise OSError("md5 changed while saving")
+        h_part = hashlib.md5()
+        copied = 0
+        with open(tmp, "rb") as src_fh, open(part, "wb") as dst_fh:
+            for block in iter(lambda: src_fh.read(1 << 20), b""):
+                if cancel_requested():
+                    raise Cancelled("cancelled while saving")
+                dst_fh.write(block)
+                h_part.update(block)
+                copied += len(block)
+        if copied != size or h_part.hexdigest() != md5:
+            raise OSError("md5 or size changed while saving")
         os.replace(part, target)
     except Cancelled:
         _discard(part)
@@ -1952,6 +2143,46 @@ def grab(page, url, where, dry, section, label="", timeout_ms=None, cache=None, 
                     "name": Path(held).name, "md5": known["md5"],
                     "bytes": known.get("size", 0), "dest": rel(held)}
 
+    # Fast dry-run preview: classify uncached files from HEAD/RESOLVE headers without transferring
+    # megabytes of file bodies. Actual sync still downloads & checks full MD5 for zero duplicates.
+    if dry and meta and meta.get("status") == 200 and "text/html" not in (meta.get("ctype") or ""):
+        cd = meta.get("cd") or ""
+        m_utf8 = re.search(r"filename\*=UTF-8''([^;]+)", cd, re.I)
+        m_plain = None if m_utf8 else re.search(r'filename="?([^";]+)"?', cd, re.I)
+        if m_utf8:
+            raw_name = unquote(m_utf8.group(1).strip())
+        elif m_plain:
+            cand = m_plain.group(1).strip()
+            # Browser fetch() decodes HTTP header bytes as ISO-8859-1; Moodle often emits raw UTF-8
+            # bytes inside filename="...", so recover UTF-8 cleanly when present.
+            try:
+                cand = cand.encode("latin-1").decode("utf-8")
+            except (UnicodeEncodeError, UnicodeDecodeError):
+                pass
+            raw_name = unquote(cand)
+        else:
+            raw_name = unquote(key.split("?")[0].rstrip("/").split("/")[-1])
+        name = safe_name(raw_name or "file")
+        size = int(meta.get("len")) if str(meta.get("len") or "").isdigit() else 0
+        existing_copy = _existing_in_class(where, name)
+        if existing_copy and existing_copy.exists():
+            try:
+                existing_size = existing_copy.stat().st_size
+            except OSError:
+                existing_size = -1
+            if size == 0 or existing_size == size:
+                return {"section": section, "url": key, "action": "already-saved",
+                        "name": name, "bytes": size or max(0, existing_size),
+                        "exists_as": rel(existing_copy)}
+            return {"section": section, "url": key, "action": "revised",
+                    "name": name, "bytes": size, "revised": name,
+                    "supersedes": rel(existing_copy)}
+        rec = {"section": section, "url": key, "action": "would-download",
+               "name": name, "bytes": size, "dest": rel(where["dest"] / name)}
+        if label:
+            rec["label"] = label[:90]
+        return rec
+
     download, err = fetch_via_browser(page, url, timeout_ms)
     if not download:
         return {"section": section, "url": key, "action": "error", "error": f"download: {err}"}
@@ -2008,8 +2239,9 @@ def sync_course(page, ctx, course, base, dry, only, manifest, delay=0.3, cache=N
         return entry
     try:      # the course format is server-rendered, but a JS-heavy format would read as empty
         page.wait_for_function(
-            "() => document.querySelectorAll('li.section, .course-content ul.topics, "
-            ".course-content ul.weeks').length > 0", timeout=15000)
+            "() => document.querySelectorAll('li.section, [data-for=\"section\"], .course-section, "
+            ".course-content ul.topics, .course-content ul.weeks, #region-main').length > 0",
+            timeout=3000)
     except Exception:
         pass
     sections, course_page_text, ext_section_links, mod_titles = course_snapshot(page)
@@ -2035,42 +2267,91 @@ def sync_course(page, ctx, course, base, dry, only, manifest, delay=0.3, cache=N
             entry["links"].append({"section": sname, "module": "(resumo da secção)",
                                    "type": "resumo", "label": label_, "url": url_})
 
-    # Batch-resolve all resource modules in one concurrent in-page evaluate, and batch-HEAD
-    # any resolved targets that are already in the cache.
+    # Polite, WAF-safe chunked batching:
+    # - Chunk into slices of 9 (exact multiple of concurrency=3 so there is zero pipeline bubble)
+    #   to emit smooth progress ticks every ~2s and respond to Cancel immediately.
+    # - Resource redirects & HTML modules: concurrency=3 with jittered pacing + 429/503 Retry-After
+    #   exponential backoff and instant 403/WAF circuit breaker.
+    # - Header-only pluginfile HEAD checks: concurrency=4 with half delay (tiny metadata responses).
     all_mods = [m for _, mods in sections for m in mods]
+    delay_ms = int(max(0.0, float(delay or 0.0)) * 1000)
+    chunk_size = 9
+    fetched_count = 0
     resource_mods = [m for m in all_mods if "/mod/resource/" in m]
     resolved_map = {}
-    if resource_mods:
+    for start in range(0, len(resource_mods), chunk_size):
+        if cancel_requested():
+            raise Cancelled("cancelled during course sync")
+        chunk = resource_mods[start:start + chunk_size]
         try:
-            resolved_map = page.evaluate(BATCH_RESOLVE_JS, [resource_mods, 5]) or {}
+            part = page.evaluate(BATCH_RESOLVE_JS, [chunk, OWN_HOSTS, 3, delay_ms]) or {}
+            resolved_map.update(part)
         except Exception:
-            resolved_map = {}
+            pass
+        fetched_count += len(chunk)
+        if on_progress is not None and total_mods > 0:
+            on_progress(course["name"], min(fetched_count, max(0, total_mods - 1)), total_mods)
     non_res_mods = [m for m in all_mods if "/mod/resource/" not in m]
     fetched_mods = {}
-    if non_res_mods:
+    for start in range(0, len(non_res_mods), chunk_size):
+        if cancel_requested():
+            raise Cancelled("cancelled during course sync")
+        chunk = non_res_mods[start:start + chunk_size]
         try:
-            fetched_mods = page.evaluate(FETCH_MOD_JS, [non_res_mods, OWN_HOSTS, 4]) or {}
+            part = page.evaluate(FETCH_MOD_JS, [chunk, OWN_HOSTS, 3, delay_ms]) or {}
+            fetched_mods.update(part)
         except Exception:
-            fetched_mods = {}
+            pass
+        fetched_count += len(chunk)
+        if on_progress is not None and total_mods > 0:
+            on_progress(course["name"], min(fetched_count, max(0, total_mods - 1)), total_mods)
+    head_map = {}
     head_candidates = []
-    if cache is not None and not refresh:
-        for m in resource_mods:
-            res = resolved_map.get(m) or {}
-            t = res.get("url") or ""
-            ct = res.get("ctype") or ""
-            if t and ct and "text/html" not in ct and not not_worth(t):
-                head_candidates.append(t.split("#")[0])
+    for m in resource_mods:
+        res = resolved_map.get(m) or {}
+        t = (res.get("url") or "").split("#")[0]
+        ct = res.get("ctype") or ""
+        if t and ct and "text/html" not in ct and not not_worth(t):
+            if res.get("lm") or res.get("len") or res.get("etag") or res.get("status") == 200:
+                head_map[t] = {
+                    "status": res.get("status", 200),
+                    "ctype": ct,
+                    "cd": res.get("cd") or "",
+                    "len": res.get("len") or "",
+                    "lm": res.get("lm") or "",
+                    "etag": res.get("etag") or "",
+                }
+            elif cache is not None and not refresh:
+                head_candidates.append(t)
+        elif res.get("ok"):
+            # HTML-wrapped /mod/resource/ parsed in the same fetch: promote into fetched_mods
+            # and batch its pluginfile.php HEAD checks instead of falling back to page.goto().
+            fetched_mods[m] = res
+            if (cache is not None and not refresh) or dry:
+                for u in res.get("files") or []:
+                    clean_u = u.split("#")[0]
+                    if not not_worth(clean_u) and clean_u not in head_map:
+                        head_candidates.append(clean_u)
+    if (cache is not None and not refresh) or dry:
         for m in non_res_mods:
             fm = fetched_mods.get(m) or {}
             for u in fm.get("files") or []:
-                if not not_worth(u):
-                    head_candidates.append(u.split("#")[0])
-    head_map = {}
+                clean_u = u.split("#")[0]
+                if not not_worth(clean_u) and clean_u not in head_map:
+                    head_candidates.append(clean_u)
     if head_candidates:
-        try:
-            head_map = page.evaluate(BATCH_HEAD_JS, [list(dict.fromkeys(head_candidates)), 5]) or {}
-        except Exception:
-            head_map = {}
+        unique_heads = list(dict.fromkeys(head_candidates))
+        head_delay_ms = int(delay_ms * 0.5)
+        for start in range(0, len(unique_heads), 16):
+            if cancel_requested():
+                raise Cancelled("cancelled during course sync")
+            try:
+                extra_heads = page.evaluate(
+                    BATCH_HEAD_JS, [unique_heads[start:start + 16], 4, head_delay_ms]
+                ) or {}
+                head_map.update(extra_heads)
+            except Exception:
+                pass
 
     done_mods = 0
     for i, (sname, mods) in enumerate(sections, 1):
@@ -2101,7 +2382,8 @@ def sync_course(page, ctx, course, base, dry, only, manifest, delay=0.3, cache=N
                                                 "url": mod, "direct_download": True})
                     _emit_log(on_log, f"{FLAGS.get(rec['action'], '    ')}{rec['action']:14} "
                                       f"{str(rec.get('error') or rec.get('name') or target)[:78]}")
-                    sleep_between(rec["action"], delay)
+                    if not (dry and p_meta is not None):
+                        sleep_between(rec["action"], delay)
                     continue
             fm = fetched_mods.get(mod)
             if fm and fm.get("ok"):
@@ -2143,7 +2425,8 @@ def sync_course(page, ctx, course, base, dry, only, manifest, delay=0.3, cache=N
                     if mb >= 50:
                         detail = f"{detail}  [{mb:.0f} MB]"
                     _emit_log(on_log, f"{flag}{rec['action']:14} {str(detail)[:78]}")
-                    sleep_between(rec["action"], delay)
+                    if not (dry and p_meta is not None):
+                        sleep_between(rec["action"], delay)
                 continue
             started = []
 
@@ -2524,7 +2807,11 @@ def cmd_sync(sync_playwright, only=None, dry=False, delay=0.3, refresh=False, lo
                 "dry_run": dry, "base": "", "courses": [], "totals": {}}
     cache = {} if refresh else load_cache()
     with sync_playwright() as p:
-        ctx = open_context(p, headless=False)
+        # When the desktop app already holds live RAM session cookies (non_interactive=True), run
+        # headless so no browser window flashes over the UI. Visible browser is used for interactive
+        # CLI runs or when login_cb is expected to show the IdP page.
+        headless_run = bool(non_interactive and cookies and not login_cb)
+        ctx = open_context(p, headless=headless_run)
         try:
             if cookies:
                 added = inject_cookies(ctx, cookies)
@@ -2648,16 +2935,13 @@ def cmd_sync(sync_playwright, only=None, dry=False, delay=0.3, refresh=False, lo
                     print(f"    {f.get('supersedes') or f.get('revised')}")
                     print(f"      -> {f.get('dest')}   [{f.get('section')}]")
             if dry:
-                print("    (dry run: nothing was written - but every file was still fetched to compare")
-                print("     its md5, so listing costs the same trip as downloading)")
+                print("    (dry run: nothing was written; uncached files classified from headers)")
             freed = clean_downloads(0)          # every download is saved to staging by now
             if freed:
                 print(f"    freed {freed / 2**20:.0f} MB of browser temp files")
             return 1 if manifest["totals"].get("errors") else 0
         finally:
-            # ONE exit. A close() at each return site is how a return 2 left a browser window
-            # alive behind a `--windowed` build, which looked like the app hanging.
-            ctx.close()
+            close_context(ctx)
 
 
 def cmd_inspect(sync_playwright):
@@ -2702,7 +2986,7 @@ def cmd_inspect(sync_playwright):
                 print(f"        {c['name'][:62]:62} {c['url'].split('/')[-1][:26]}")
             dump(page, name)
         print(f"\n  dumps -> {rel(inspect_dir())}")
-        ctx.close()
+        close_context(ctx)
     return 0
 
 

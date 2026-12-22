@@ -44,8 +44,11 @@ from urllib.parse import urlsplit
 
 from .. import config as cfg_mod
 from .. import logging_setup
-from ..paths import AppDirs, PathEscape, UniPaths, app_dirs, safe_join
+from .. import updates as updates_mod
+from ..paths import AppDirs, PathEscape, UniPaths, app_dirs, normalize_uni_root, safe_join
 from ..engine import filing, pull
+from . import report as report_mod
+from . import win32 as win32_mod
 
 # The three folders the page may ask to open, and the only three.
 OPEN_TARGETS = ("inbox", "classes", "logs", "root")
@@ -219,8 +222,8 @@ class Api:
 
     # Documents the surface for a reader and for the test that asserts it never grows a generic verb.
     METHODS = ("get_state", "save_settings", "pick_folder", "login", "sign_out", "list_courses",
-               "preview", "sync", "cancel", "poll", "open_folder", "report", "window_action",
-               "quit")
+               "preview", "sync", "file_now", "cancel", "poll", "open_folder", "report",
+               "window_action", "check_updates", "quit")
     WINDOW_ACTIONS = ("minimize", "toggle_maximize", "drag_start", "resize_start")
     RESIZE_EDGES = ("n", "s", "e", "w", "ne", "nw", "se", "sw")
 
@@ -266,7 +269,7 @@ class Api:
         self._log_lines: list[str] = []
         self._log_cursor = 0
         # `run` also carries what the last sync used, so the page can say "N itens" honestly.
-        self._run: dict[str, Any] = {"id": 0, "running": False, "phase": PHASE_IDLE,
+        self._run: dict[str, Any] = {"id": 0, "running": False, "phase": PHASE_IDLE, "kind": "",
                                      "done": 0, "total": 0, "course": "", "cancelled": False,
                                      "targets": 0, "mode": ""}
         self._progress: dict[str, dict[str, int]] = {}
@@ -429,13 +432,17 @@ class Api:
 
     def _settings_view(self) -> dict:
         """A copy of the config with nothing secret in it - there is nothing secret to strip."""
+        moodle = self._cfg.get("moodle") or {}
         return {
             "routing": dict(self._cfg.get("routing") or {}),
             "year": self._cfg.get("year", "auto"),
             "browser": dict(self._cfg.get("browser") or {}),
             "sync": {k: v for k, v in (self._cfg.get("sync") or {}).items()
                      if k in ("delay_s", "auto_file", "skip_own_submissions", "skip_url_patterns")},
-            "moodle": {"base_url": (self._cfg.get("moodle") or {}).get("base_url", "")},
+            "moodle": {
+                "base_url": moodle.get("base_url", ""),
+                "idp_hosts": list(moodle.get("idp_hosts") or []),
+            },
         }
 
     # -- settings ------------------------------------------------------------------------------
@@ -518,6 +525,10 @@ class Api:
                     return _err(E_BAD_ARGS, f"Perfil {i + 1} precisa de um nome.")
                 if not isinstance(root, str) or not Path(root).is_absolute():
                     return _err(E_BAD_ARGS, f"Perfil {i + 1} precisa de uma pasta absoluta.")
+                norm_root, corrected = normalize_uni_root(Path(root))
+                if corrected:
+                    root = str(norm_root)
+                    warnings.append("A pasta escolhida era _INBOX; ajustada para a pasta raiz do uni.")
                 cleaned.append({"name": name.strip(), "uni_root": root,
                                 "default": bool(profile.get("default"))})
             if not any(p["default"] for p in cleaned):
@@ -528,12 +539,31 @@ class Api:
 
         if "moodle" in payload:
             moodle = payload["moodle"]
-            if not isinstance(moodle, dict) or not isinstance(moodle.get("base_url"), str):
-                return _err(E_BAD_ARGS, "O endereço do Moodle tem de ser texto.")
-            url = moodle["base_url"].strip().rstrip("/")
-            if not url.startswith("https://") or " " in url:
-                return _err(E_BAD_ARGS, "O endereço do Moodle tem de começar por https://")
-            candidate["moodle"]["base_url"] = url
+            if not isinstance(moodle, dict):
+                return _err(E_BAD_ARGS, "A configuração do Moodle tem de ser um objeto.")
+            if "base_url" in moodle:
+                if not isinstance(moodle.get("base_url"), str):
+                    return _err(E_BAD_ARGS, "O endereço do Moodle tem de ser texto.")
+                url = moodle["base_url"].strip().rstrip("/")
+                if not url.startswith("https://") or " " in url:
+                    return _err(E_BAD_ARGS, "O endereço do Moodle tem de começar por https://")
+                candidate["moodle"]["base_url"] = url
+            if "idp_hosts" in moodle:
+                hosts = moodle["idp_hosts"]
+                if not isinstance(hosts, list) or not all(isinstance(h, str) for h in hosts):
+                    return _err(E_BAD_ARGS, "Os hosts de login (IdP) têm de ser uma lista de texto.")
+                cleaned_hosts: list[str] = []
+                for raw_h in hosts:
+                    h = raw_h.strip().lower()
+                    if not h:
+                        continue
+                    if "://" in h:
+                        h = (urlsplit(h).hostname or "").lower()
+                    if not h or " " in h or "/" in h:
+                        return _err(E_BAD_ARGS, f"Host de login inválido: {raw_h}")
+                    if h not in cleaned_hosts:
+                        cleaned_hosts.append(h)
+                candidate["moodle"]["idp_hosts"] = cleaned_hosts
 
         try:
             cfg_mod.save(self._dirs.config_file, candidate)
@@ -570,7 +600,8 @@ class Api:
         root = Path(str(path))
         if not root.is_dir():
             return _err(E_BAD_ARGS, "Essa pasta não existe.")
-        return _ok(path=str(root))
+        root, corrected = normalize_uni_root(root)
+        return _ok(path=str(root), corrected=corrected)
 
     # -- session -------------------------------------------------------------------------------
     def login(self) -> dict:
@@ -646,10 +677,7 @@ class Api:
                 self._append_log("a sessão não ficou válida a tempo")
                 return 2
             finally:
-                try:
-                    ctx.close()
-                except Exception:
-                    pass
+                pull.close_context(ctx)
 
     def _keep_session(self, ctx) -> None:
         """Hold the live context's cookies in RAM. Called only when the page proved a session."""
@@ -697,7 +725,7 @@ class Api:
             # `non_interactive=True`: there is no console behind this window. A run that needs a
             # person to press Enter must return 2 (the page then shows Entrar), never call input().
             return pull.cmd_courses(sync_playwright, non_interactive=True,
-                                    cookies=self._cookies())
+                                    cookies=self._cookies(), fast=True)
 
         self._start_worker("courses", work)
         return _ok(run_id=self._run["id"], refresh=refresh)
@@ -754,8 +782,20 @@ class Api:
         return self._runner(**kwargs)
 
     def _on_progress(self, course: str, done: int, total: int) -> None:
+        key = str(course)
+        done_i, total_i = int(done), int(total)
         with self._lock:
-            self._progress[str(course)] = {"done": int(done), "total": int(total)}
+            for prev_key, prev_val in self._progress.items():
+                if prev_key != key:
+                    prev_val["finished"] = True
+            self._progress[key] = {
+                "done": done_i,
+                "total": total_i,
+                "finished": bool(total_i > 0 and done_i >= total_i),
+            }
+            self._run["course"] = key
+            self._run["done"] = done_i
+            self._run["total"] = total_i
 
     def _remember(self, cookies) -> None:
         """The engine reports the cookies of a run that ended signed in; hold them for next time."""
@@ -891,14 +931,54 @@ class Api:
         def collect(code: int) -> dict:
             """Read the run's own manifest back, so Pronto and step 3 show what just happened."""
             totals = self._collect_sync()
+            manifest = self._read_manifest() or {}
+            dl_bytes = sum(
+                int(f.get("bytes") or 0)
+                for c in (manifest.get("courses") or []) if isinstance(c, dict)
+                for f in (c.get("files") or [])
+                if isinstance(f, dict) and f.get("action") in ("downloaded", "revised")
+            )
             self._append_log(f"resultado: {totals['new']} novo(s), {totals['revised']} revisto(s), "
                              f"{totals['unchanged']} já tinha")
-            return {"totals": totals}
+            return {"totals": totals, "bytes": dl_bytes, "filed": bool(auto_file and code == 0)}
 
         self._start_worker(PHASE_SYNCING, work, collect=collect, targets=total or 0,
                            mode="targeted" if targets is not None else "full")
         return _ok(run_id=self._run["id"], targets=total, mode="targeted" if targets is not None
                    else "full", preview_reason=why)
+
+    def file_now(self) -> dict:
+        """File everything currently staged in _INBOX/_MOODLE into classes/<UC>/moodle/."""
+        if self._uni_root is None:
+            return _err(E_NO_ROOT, "Escolhe primeiro a pasta do uni.")
+        if self._busy():
+            return _err(E_BUSY, "Já há uma operação a correr.")
+        self._bind_engine()
+        try:
+            self._append_log("a arrumar nas UCs…")
+            filing.configure(cfg=self._cfg, uni_root=self._uni_root)
+            code = filing.main([])
+            self._append_log("arrumação concluída")
+        except Exception as exc:
+            return _err(E_FAILED, "Não consegui arrumar os ficheiros.", str(exc))
+        with self._lock:
+            if self._last_run is not None:
+                self._last_run["filed"] = (code == 0)
+        return _ok(filed=(code == 0))
+
+    def check_updates(self) -> dict:
+        """Opt-in manual check against GitHub Releases. Never runs automatically."""
+        try:
+            info = updates_mod.check_latest_release(current=self._version())
+        except Exception as exc:
+            return _err(E_OFFLINE, "Não foi possível verificar atualizações agora.", str(exc))
+        return _ok(
+            current=info["current"],
+            latest=info["latest"],
+            update_available=bool(info["update_available"]),
+            url=info["url"],
+            published_at=info.get("published_at", ""),
+        )
 
     def _finish_without_crawl(self, ids: list[str], counts: dict) -> None:
         """Complete a sync the preview already answered: nothing new, nothing to fetch.
@@ -910,10 +990,11 @@ class Api:
         self._append_log("nada de novo: a pré-visualização não encontrou ficheiros novos")
         with self._lock:
             self._run = {"id": self._run["id"] + 1, "running": False, "phase": PHASE_DONE,
-                         "done": 0, "total": 0, "course": "", "cancelled": False,
-                         "error": "", "started": datetime.datetime.now().isoformat(timespec="seconds")}
+                         "kind": PHASE_SYNCING, "done": 0, "total": 0, "course": "",
+                         "cancelled": False, "error": "",
+                         "started": datetime.datetime.now().isoformat(timespec="seconds")}
             self._progress = {}
-            self._last_run = {"id": self._run["id"], "phase": PHASE_DONE,
+            self._last_run = {"id": self._run["id"], "phase": PHASE_DONE, "kind": PHASE_SYNCING,
                               "at": self._run["started"], "detail": "", "reason": "",
                               "totals": {"new": int(counts.get("new") or 0),
                                          "revised": int(counts.get("revised") or 0),
@@ -992,42 +1073,7 @@ class Api:
         return _ok(path=str(target))
 
     def _render_report(self, manifest: dict) -> str:
-        """A single self-contained page. Every Moodle string is escaped: this file is opened in a
-        browser, so a course named `<script>` must not become script."""
-        import html as html_mod
-
-        rows = []
-        for course in manifest.get("courses") or []:
-            if not isinstance(course, dict):
-                continue
-            rows.append(f"<h2>{html_mod.escape(str(course.get('name', '')))}</h2>")
-            files = [f for f in course.get("files") or [] if isinstance(f, dict)]
-            if not files:
-                rows.append("<p class=muted>sem ficheiros</p>")
-                continue
-            rows.append("<table><tr><th>Aula</th><th>Ficheiro</th><th>O quê</th><th>KB</th></tr>")
-            for item in files:
-                size = int(item.get("bytes") or 0) / 1024
-                rows.append("<tr><td>{}</td><td>{}</td><td>{}</td><td>{:.0f}</td></tr>".format(
-                    html_mod.escape(str(item.get("section", "")))[:40],
-                    html_mod.escape(str(item.get("name") or item.get("url", ""))),
-                    html_mod.escape(str(item.get("action", ""))), size))
-            rows.append("</table>")
-        totals = manifest.get("totals") or {}
-        return (
-            "<!DOCTYPE html><html lang=pt><meta charset=utf-8>"
-            "<title>Moodle → Hermes</title>"
-            "<style>body{font:14px/1.5 'Segoe UI',system-ui,sans-serif;max-width:60rem;"
-            "margin:2rem auto;padding:0 1rem;color:#1b1b1b}"
-            "h1{font-size:1.4rem}h2{font-size:1.05rem;margin-top:1.6rem}"
-            "table{border-collapse:collapse;width:100%;font-size:.85rem}"
-            "th,td{text-align:left;padding:.3rem .5rem;border-bottom:1px solid #e3e3e3}"
-            "th{font-weight:600}.muted{color:#6b6b6b}</style>"
-            f"<h1>Moodle → Hermes — {html_mod.escape(str(manifest.get('at', '')))}</h1>"
-            f"<p class=muted>{html_mod.escape(str(manifest.get('base', '')))} · "
-            f"{int(totals.get('downloaded') or 0)} novos · "
-            f"{int(totals.get('revised') or 0)} revistos</p>"
-            + "".join(rows) + "</html>")
+        return report_mod.render_html_report(manifest)
 
     # -- open folder ---------------------------------------------------------------------------
     def open_folder(self, payload: Any = None) -> dict:
@@ -1133,74 +1179,19 @@ class Api:
 
     @staticmethod
     def _win32_hwnd(window: Any) -> int | None:
-        native = getattr(window, "native", None)
-        handle = getattr(native, "Handle", None)
-        if handle is None:
-            return None
-        try:
-            return int(handle.ToInt64())
-        except Exception:
-            return None
+        return win32_mod.hwnd_of(window)
 
     @classmethod
     def _is_window_maximized(cls, window: Any) -> bool | None:
-        """Query the real Win32 maximized state. `window.maximized` in pywebview is only the
-        initial constructor flag and never updates after `maximize()` / `restore()`."""
-        if os.name != "nt":
-            return None
-        hwnd = cls._win32_hwnd(window)
-        if hwnd is None:
-            return None
-        try:
-            import ctypes
-            return bool(ctypes.windll.user32.IsZoomed(hwnd))
-        except Exception:
-            return None
+        return win32_mod.is_maximized(window)
 
     @classmethod
     def _win32_nc_action(cls, window: Any, ht: int) -> None:
-        """Hand titlebar drag (HTCAPTION=2) or edge resize (HTLEFT..HTBOTTOMRIGHT) to Win32 DWM.
-
-        `js_api` calls run on a Python worker thread, not the WinForms UI thread that owns `hwnd`.
-        `ReleaseCapture()` only acts on the calling thread, so marshaling onto the UI thread via
-        `native.BeginInvoke(Action(...))` is required for Windows to release WebView2's mouse
-        capture and enter the native move/resize modal loop without blocking the JS bridge.
-        """
-        native = getattr(window, "native", None)
-        hwnd = cls._win32_hwnd(window)
-        if native is None or hwnd is None:
-            return
-        try:
-            import ctypes
-            from ctypes import wintypes
-            user32 = ctypes.windll.user32
-
-            def _run() -> None:
-                try:
-                    pt = wintypes.POINT()
-                    user32.GetCursorPos(ctypes.byref(pt))
-                    lparam = ((pt.y & 0xFFFF) << 16) | (pt.x & 0xFFFF)
-                    user32.ReleaseCapture()
-                    user32.SendMessageW(hwnd, 0x00A1, ht, lparam)
-                except Exception:
-                    pass
-
-            begin_invoke = getattr(native, "BeginInvoke", None)
-            if callable(begin_invoke):
-                from System import Action  # type: ignore[import-not-found]
-                begin_invoke(Action(_run))
-            else:
-                _run()
-        except Exception:
-            pass
+        win32_mod.nc_action(window, ht)
 
     @classmethod
     def _win32_start_resize(cls, window: Any, edge: str) -> None:
-        """Hand edge-drag resizing back to native Windows DWM hit-testing."""
-        ht_map = {"w": 10, "e": 11, "n": 12, "nw": 13, "ne": 14, "s": 15, "sw": 16, "se": 17}
-        ht = ht_map.get(edge)
-        if ht:
-            cls._win32_nc_action(window, ht)
+        win32_mod.start_resize(window, edge)
 
     # -- quit ----------------------------------------------------------------------------------
     def quit(self) -> dict:
@@ -1231,7 +1222,7 @@ class Api:
         collect = run_extra.pop("collect", None)
         pull.reset_cancel()
         with self._lock:
-            self._run = {"id": self._run["id"] + 1, "running": True, "phase": phase,
+            self._run = {"id": self._run["id"] + 1, "running": True, "phase": phase, "kind": phase,
                          "done": 0, "total": 0, "course": "", "cancelled": False,
                          "targets": 0, "mode": "", **run_extra,
                          "started": datetime.datetime.now().isoformat(timespec="seconds")}
@@ -1239,6 +1230,7 @@ class Api:
             run_id = self._run["id"]
 
         def loop():
+            t0 = time.monotonic()
             outcome = PHASE_ERROR
             detail = ""
             code_value = ""
@@ -1287,9 +1279,10 @@ class Api:
                         self._run["running"] = False
                         self._run["phase"] = outcome
                         self._run["error"] = code_value
-                        self._last_run = {"id": run_id, "phase": outcome,
+                        self._last_run = {"id": run_id, "phase": outcome, "kind": phase,
                                           "at": self._run.get("started"), "detail": detail,
-                                          "reason": code_value}
+                                          "reason": code_value,
+                                          "elapsed_s": round(max(0.0, time.monotonic() - t0), 1)}
                         # `extra` can only carry data the run itself produced. A cancelled or
                         # failed run keeps whatever it does not publish, never a stale total.
                         self._last_run.update(extra)
@@ -1317,12 +1310,18 @@ class Api:
             self._preview = preview
 
     def _append_log(self, line: str) -> None:
+        text_line = str(line)
         with self._lock:
-            self._log_lines.append(str(line))
+            self._log_lines.append(text_line)
             if len(self._log_lines) > MAX_LOG_LINES:
                 drop = len(self._log_lines) - MAX_LOG_LINES
                 self._log_lines = self._log_lines[drop:]
             self._log_cursor += 1
+        if self._log is not None and text_line.strip():
+            try:
+                self._log.info("%s", text_line.strip())
+            except Exception:
+                pass
 
     def _log_tail(self, cursor: int) -> list[str]:
         with self._lock:

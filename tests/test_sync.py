@@ -306,7 +306,7 @@ def test_staged_tree_layout(browser, sync_env):
     page, ctx, _b = browser
     _run(page, ctx, sync_env)
 
-    staged = sorted(str(p.relative_to(pull.STAGING)) for p in pull.STAGING.rglob("*") if p.is_file())
+    staged = sorted(p.relative_to(pull.STAGING).as_posix() for p in pull.STAGING.rglob("*") if p.is_file())
 
     # both folder files belong to the module's own section (T1): a folder is one activity, so its
     # contents are not split across the sections its name suggests

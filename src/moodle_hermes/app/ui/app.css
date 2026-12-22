@@ -73,10 +73,10 @@
   --control-h: 32px;
   --row-h: 36px;
 
-  /* motion: two durations, one curve */
+  /* motion: Fluent 2 decelerating curve, GPU-composited only */
   --fast: 90ms;
   --settle: 160ms;
-  --ease: cubic-bezier(.2, .8, .3, 1);
+  --ease: cubic-bezier(.05, .7, .1, 1);
 
   --elev: 0 8px 28px rgba(0, 0, 0, .14), 0 1px 2px rgba(0, 0, 0, .08);
 }
@@ -243,14 +243,10 @@ input, textarea, .selectable { user-select: text; }
   min-width: 0;
 }
 .brand__mark {
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   flex: 0 0 auto;
-  background: var(--brand);
-  /* The logo as a mask: one file, any colour, no second copy of the path. The copy in
-     ui/icons/ is what ships inside the bundle; assets/brand/logo.svg is the master. */
-  -webkit-mask: url("icons/logo.svg") center / contain no-repeat;
-  mask: url("icons/logo.svg") center / contain no-repeat;
+  background: url("icons/logo-64.png") center / contain no-repeat;
 }
 
 .topbar__spacer { flex: 1 1 auto; height: 100%; }
@@ -349,13 +345,21 @@ input, textarea, .selectable { user-select: text; }
    left the card floating with ~230 px of dead space underneath. */
 .body {
   min-height: 0;
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
   padding: 16px 20px;
   display: flex;
   flex-direction: column;
   gap: 16px;
 }
 .body > * { flex: 0 0 auto; min-height: 0; }
+.body > section:not([hidden]) {
+  animation: viewIn var(--settle) var(--ease);
+}
+@keyframes viewIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
 
 #view-step-1 > .card,
 #view-step-2 > .card {
@@ -363,22 +367,79 @@ input, textarea, .selectable { user-select: text; }
   margin: 0 auto;
 }
 
-/* Step 3 fills the space: table grows, the checkbox and sync button sit at the bottom. */
+/* Step 3 sizes cleanly to its rows without stretching a 3-row table into a giant dark void,
+ * and without ever letting a tall progress list crush or overlap the preview card on small windows. */
 #view-step-3 {
   flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   min-height: 0;
+  max-height: 100%;
   width: min(1160px, 100%);
   margin: 0 auto;
 }
-#view-step-3 > .stack { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
-#view-step-3 > .stack > .card:first-child { flex: 1 1 auto; min-height: 0; display: flex;
-                                            flex-direction: column; }
-#view-step-3 > .stack > .card:first-child > .stack { flex: 1 1 auto; min-height: 0;
-                                                     display: flex; flex-direction: column; }
-#view-step-3 .table-wrap { flex: 1 1 auto; max-height: none; min-height: 7rem; }
-#view-step-3 .table__empty { flex: 1 1 auto; display: grid; place-items: center; }
+#view-step-3 > .stack {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+#view-step-3 > .stack > .card {
+  flex: 0 0 auto;
+  min-height: 0;
+}
+#view-step-3 > .stack > #p-preview-card {
+  flex: 0 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+#view-step-3 > .stack > #p-preview-card > .card__head,
+#view-step-3 > .stack > #p-preview-card > .stack:last-child {
+  flex: 0 0 auto;
+}
+#view-step-3 > .stack > #p-preview-card > .stack:nth-of-type(1) {
+  flex: 0 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+#view-step-3 .table-wrap {
+  flex: 0 1 auto;
+  min-height: 4.5rem;
+  max-height: clamp(6rem, 32vh, 21rem);
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+/* While a preview or sync is actively running, collapse the preview body so the live progress card
+ * gets clean, unobstructed space on small screens with zero overlapping cards or double scrollbars. */
+#view-step-3[data-running="true"] #p-preview-card {
+  flex: 0 0 auto;
+}
+#view-step-3[data-running="true"] #p-preview-card > .card__head {
+  margin-bottom: 0;
+}
+#view-step-3[data-running="true"] #p-preview-card > .stack {
+  display: none;
+}
+#view-step-3 .table__empty { padding: 24px 12px; display: grid; place-items: center; }
+#view-step-3 > .stack > #p-progress-card {
+  flex: 0 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+#p-progress-card > .card__head { flex: 0 0 auto; }
+
+@media (max-height: 680px) {
+  .body { padding: 12px 16px; gap: 12px; }
+  .card { padding: 12px 14px; }
+  .card__head { margin-bottom: 8px; }
+  #view-step-3 > .stack { gap: 10px; }
+}
 
 /* ------------------------------------------------------------------ card */
 .card {
@@ -386,6 +447,7 @@ input, textarea, .selectable { user-select: text; }
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
   padding: 16px;
+  contain: layout style;
 }
 .card__head {
   display: flex;
@@ -460,10 +522,11 @@ input, textarea, .selectable { user-select: text; }
   font-weight: 400;
   white-space: nowrap;
   cursor: pointer;
-  transition: background var(--fast) var(--ease), border-color var(--fast) var(--ease);
+  transition: background var(--fast) var(--ease), border-color var(--fast) var(--ease),
+              transform var(--fast) var(--ease);
 }
 .btn:hover:not(:disabled) { background: var(--surface-3); }
-.btn:active:not(:disabled) { background: var(--surface-2); }
+.btn:active:not(:disabled) { background: var(--surface-2); transform: scale(0.98); }
 .btn:disabled { color: var(--ink-3); cursor: default; background: var(--surface-2); }
 
 .btn--primary {
@@ -539,9 +602,11 @@ input, textarea, .selectable { user-select: text; }
   background: var(--surface);
   cursor: pointer;
   font-size: 13px;
-  transition: background var(--fast) var(--ease), border-color var(--fast) var(--ease);
+  transition: background var(--fast) var(--ease), border-color var(--fast) var(--ease),
+              transform var(--fast) var(--ease);
 }
 .chip:hover { background: var(--surface-3); }
+.chip:active { transform: scale(0.985); }
 .chip[aria-pressed="true"] {
   border-color: var(--accent);
   background: var(--accent-soft);
@@ -583,6 +648,8 @@ input, textarea, .selectable { user-select: text; }
   overflow: auto;
   max-height: 15rem;
   background: var(--surface);
+  contain: layout style;
+  scroll-behavior: smooth;
 }
 .table {
   width: 100%;
@@ -592,7 +659,7 @@ input, textarea, .selectable { user-select: text; }
 }
 .table th, .table td {
   text-align: left;
-  padding: 6px 8px;
+  padding: 7px 10px;
   border-bottom: 1px solid var(--line);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -606,29 +673,65 @@ input, textarea, .selectable { user-select: text; }
   font-weight: 600;
   z-index: 1;
 }
+.table tbody tr {
+  transition: background var(--fast) var(--ease);
+}
+.table tbody tr:hover { background: var(--surface-2); }
 .table tr:last-child td { border-bottom: 0; }
 .table td { color: var(--ink); }
-.table col.c-course { width: 20%; }
-.table col.c-section { width: 14%; }
-.table col.c-name { width: 50%; }
-.table col.c-kind { width: 16%; }
+.table col.c-course { width: 22%; }
+.table col.c-section { width: 16%; }
+.table col.c-name { width: 39%; }
+.table col.c-size { width: 10%; }
+.table col.c-kind { width: 13%; }
+.table th.col-size, .table td.col-size {
+  text-align: right;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
 .table__empty { padding: 24px 8px; text-align: center; color: var(--ink-3); }
 
-.kind { font-weight: 600; }
-.kind--new { color: var(--accent); }
-.kind--revised { color: var(--warn); }
-.kind--skipped { color: var(--ink-3); }
-.kind--blind { color: var(--warn); }
+/* Specific to `.table td` so `.table td { color: var(--ink) }` cannot override status colours. */
+.table td.kind { font-weight: 600; }
+.table td.kind--new { color: var(--accent); }
+.table td.kind--revised { color: var(--warn); }
+.table td.kind--skipped { color: var(--ink-3); }
+.table td.kind--blind { color: var(--warn); }
+.table td.kind--unchanged { color: var(--ink-3); }
 
 /* ------------------------------------------------------------------ counts strip */
 .counts {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 12px;
+  gap: 6px;
   font-size: 12px;
   color: var(--ink-2);
 }
-.counts b { font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
+.counts:empty { display: none; }
+.count-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background var(--fast) var(--ease), border-color var(--fast) var(--ease),
+              color var(--fast) var(--ease);
+}
+.count-pill:hover { background: var(--surface-3); color: var(--ink); }
+.count-pill[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+}
+.count-pill--static { cursor: default; }
+.count-pill--static:hover { background: var(--surface-2); color: var(--ink-2); }
+.count-pill b { font-weight: 600; color: inherit; font-variant-numeric: tabular-nums; }
 
 /* ------------------------------------------------------------------ checkbox row */
 .checkrow {
@@ -653,6 +756,14 @@ input, textarea, .selectable { user-select: text; }
 .progress {
   display: grid;
   gap: 8px;
+  align-content: start;
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 4px;
+  overscroll-behavior: contain;
+  scroll-behavior: smooth;
 }
 .progress__row {
   display: grid;
@@ -660,6 +771,11 @@ input, textarea, .selectable { user-select: text; }
   align-items: center;
   gap: 8px;
   font-size: 12px;
+  animation: rowIn 140ms var(--ease);
+}
+@keyframes rowIn {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 .progress__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .progress__n { color: var(--ink-2); font-variant-numeric: tabular-nums; }
@@ -671,27 +787,40 @@ input, textarea, .selectable { user-select: text; }
   overflow: hidden;
 }
 .bar__fill {
+  width: 100%;
   height: 100%;
   background: var(--accent);
   border-radius: 999px;
-  transition: width var(--settle) var(--ease);
+  transform-origin: left center;
+  transform: scaleX(0);
+  will-change: transform;
+  transition: transform var(--settle) var(--ease);
 }
-/* The width lives in the stylesheet, not on the element: under `style-src 'self'` an inline
-   `style="width:…"` is refused, and a custom property set via CSSOM counts as inline. app.js sets
-   `data-pct` and these ten rules do the rest - a progress bar with 10% resolution is enough. */
-.bar[data-pct="0"]   .bar__fill { width: 0; }
-.bar[data-pct="10"]  .bar__fill { width: 10%; }
-.bar[data-pct="20"]  .bar__fill { width: 20%; }
-.bar[data-pct="30"]  .bar__fill { width: 30%; }
-.bar[data-pct="40"]  .bar__fill { width: 40%; }
-.bar[data-pct="50"]  .bar__fill { width: 50%; }
-.bar[data-pct="60"]  .bar__fill { width: 60%; }
-.bar[data-pct="70"]  .bar__fill { width: 70%; }
-.bar[data-pct="80"]  .bar__fill { width: 80%; }
-.bar[data-pct="90"]  .bar__fill { width: 90%; }
-.bar[data-pct="100"] .bar__fill { width: 100%; }
+/* GPU-composited scaleX progress steps (5% resolution, zero layout reflow, strict style-src 'self'). */
+.bar[data-pct="0"]   .bar__fill { transform: scaleX(0); }
+.bar[data-pct="5"]   .bar__fill { transform: scaleX(0.05); }
+.bar[data-pct="10"]  .bar__fill { transform: scaleX(0.10); }
+.bar[data-pct="15"]  .bar__fill { transform: scaleX(0.15); }
+.bar[data-pct="20"]  .bar__fill { transform: scaleX(0.20); }
+.bar[data-pct="25"]  .bar__fill { transform: scaleX(0.25); }
+.bar[data-pct="30"]  .bar__fill { transform: scaleX(0.30); }
+.bar[data-pct="35"]  .bar__fill { transform: scaleX(0.35); }
+.bar[data-pct="40"]  .bar__fill { transform: scaleX(0.40); }
+.bar[data-pct="45"]  .bar__fill { transform: scaleX(0.45); }
+.bar[data-pct="50"]  .bar__fill { transform: scaleX(0.50); }
+.bar[data-pct="55"]  .bar__fill { transform: scaleX(0.55); }
+.bar[data-pct="60"]  .bar__fill { transform: scaleX(0.60); }
+.bar[data-pct="65"]  .bar__fill { transform: scaleX(0.65); }
+.bar[data-pct="70"]  .bar__fill { transform: scaleX(0.70); }
+.bar[data-pct="75"]  .bar__fill { transform: scaleX(0.75); }
+.bar[data-pct="80"]  .bar__fill { transform: scaleX(0.80); }
+.bar[data-pct="85"]  .bar__fill { transform: scaleX(0.85); }
+.bar[data-pct="90"]  .bar__fill { transform: scaleX(0.90); }
+.bar[data-pct="95"]  .bar__fill { transform: scaleX(0.95); }
+.bar[data-pct="100"] .bar__fill { transform: scaleX(1); }
 .bar--indeterminate .bar__fill {
   width: 30%;
+  transform: none;
   animation: slide 1.4s var(--ease) infinite;
 }
 @keyframes slide {
@@ -708,14 +837,15 @@ input, textarea, .selectable { user-select: text; }
      9rem height kept the "closed" row 144 px tall. The drawer looked closed and ate 270 px of the
      window, which is the big empty band above it on a maximised screen (smoke test 28/11). */
   grid-template-rows: auto minmax(0, 0fr);
-  transition: grid-template-rows var(--settle) var(--ease);
+  height: 36px;
+  transition: height var(--settle) var(--ease), grid-template-rows var(--settle) var(--ease);
   min-height: 0;
 }
 /* Open: the log takes its own 9rem and the app row grows to fit it. `1fr` here cannot work - the
    drawer's row in `.app` is `auto`, so there is no free space for a fraction to claim. The open
    state sets a HEIGHT, which is a size the parent can honour. */
 .drawer[data-open="true"] {
-  grid-template-rows: auto auto;
+  grid-template-rows: auto minmax(0, 9rem);
   height: calc(36px + 9rem);          /* the head, plus the log's own height */
 }
 .drawer__head {
@@ -849,6 +979,11 @@ input, textarea, .selectable { user-select: text; }
   place-items: center;
   padding: 24px;
   z-index: 20;
+  animation: fadeIn var(--fast) var(--ease);
+}
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 .scrim[hidden] { display: none; }
 /* FIXED SIZE, NOT CONTENT-SIZED (28/11/2026).
@@ -872,6 +1007,11 @@ input, textarea, .selectable { user-select: text; }
   border-radius: var(--r-lg);
   box-shadow: var(--elev);
   overflow: hidden;
+  animation: sheetIn var(--settle) var(--ease);
+}
+@keyframes sheetIn {
+  from { opacity: 0; transform: scale(0.985) translateY(6px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
 }
 .sheet__head {
   display: flex;
@@ -896,6 +1036,7 @@ input, textarea, .selectable { user-select: text; }
   color: var(--ink-2);
   font-size: 12px;
   cursor: pointer;
+  transition: color var(--fast) var(--ease), border-color var(--fast) var(--ease);
 }
 .tab[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600; }
 .tab:hover { color: var(--ink); }

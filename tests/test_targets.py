@@ -45,7 +45,8 @@ def test_no_polite_delay_on_anything_that_made_no_request(monkeypatch):
     assert clock.slept == [], clock.slept
     for action in ("downloaded", "revised", "would-download"):
         pull.sleep_between(action, 0.3)
-    assert clock.slept == [0.3, 0.3, 0.3], clock.slept
+    assert len(clock.slept) == 3, clock.slept
+    assert all(0.24 <= s <= 0.36 for s in clock.slept), clock.slept
 
 
 def test_a_zero_delay_still_never_sleeps(monkeypatch):

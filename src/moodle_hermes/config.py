@@ -200,11 +200,15 @@ def _quarantine(path: Path, reason: str) -> str:
     """Rename the unusable file out of the way so the next run starts from defaults."""
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     target = path.with_name(f"config.bad-{stamp}.json")
+    moved = False
     try:
         os.replace(path, target)
+        moved = True
     except OSError:
-        pass
-    return f"config inválida ({reason}). Foi guardada como {target.name} e voltámos aos valores por omissão."
+        moved = False
+    if moved:
+        return f"config inválida ({reason}). Foi guardada como {target.name} e voltámos aos valores por omissão."
+    return f"config inválida ({reason}). Não foi possível movê-la; voltámos aos valores por omissão."
 
 
 def save(path: Path, cfg: dict) -> None:

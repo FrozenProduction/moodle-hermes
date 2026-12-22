@@ -104,7 +104,15 @@ if ($running.Count -gt 0 -and -not $Force) {
         "(a running exe cannot be replaced: Windows keeps the file locked)")
 }
 if ($running.Count -gt 0) {
-    Write-Step "warning   : $($running.Count) process(es) still running (-Force)"
+    Write-Step "stopping  : $($running.Count) running MoodleHermes process(es) (-Force)"
+    foreach ($proc in $running) {
+        try {
+            Stop-Process -Id $proc.Id -Force -ErrorAction Stop
+        } catch {
+            Write-Step "warning   : could not stop pid $($proc.Id) ($($_.Exception.Message))"
+        }
+    }
+    Start-Sleep -Milliseconds 400
 }
 
 # --- 3. copy the program files --------------------------------------------------------------
@@ -146,6 +154,12 @@ if (-not (Test-Path $ExeTarget -PathType Leaf)) {
 # icon is copied beside it.
 $brandIcon = Join-Path $Root 'assets\brand\icon.ico'
 if (Test-Path $brandIcon -PathType Leaf) {
+    # Content-hashed filename busts Windows Explorer's path-keyed shell icon cache on upgrades.
+    $iconHash = (Get-FileHash -Path $brandIcon -Algorithm SHA256).Hash.Substring(0, 8).ToLowerInvariant()
+    $IconFile = Join-Path $Target "MoodleHermes-$iconHash.ico"
+    Get-ChildItem -Path $Target -Filter 'MoodleHermes*.ico' -Force -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -ne $IconFile } |
+        Remove-Item -Force -ErrorAction SilentlyContinue
     Copy-Item -Path $brandIcon -Destination $IconFile -Force
     Write-Step "icon      : $IconFile"
 } else {
@@ -198,6 +212,15 @@ if ($NoDesktopShortcut) {
 } else {
     New-Shortcut -Path $DeskLnk -TargetPath $ExeTarget -IconPath $IconFile -Description $desc
 }
+
+# Notify Windows Explorer so Desktop and Start Menu shortcuts immediately repaint the updated icon.
+try {
+    Add-Type -Namespace 'MHIconRefresh' -Name 'Shell32' -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("shell32.dll")]
+public static extern void SHChangeNotify(int wEventId, int uFlags, System.IntPtr dwItem1, System.IntPtr dwItem2);
+'@ -ErrorAction SilentlyContinue
+    [MHIconRefresh.Shell32]::SHChangeNotify(0x08000000, 0x0000, [System.IntPtr]::Zero, [System.IntPtr]::Zero)
+} catch { }
 
 # --- 6. what the user has now ---------------------------------------------------------------
 Write-Host ''
