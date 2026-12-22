@@ -12,5 +12,5 @@ pywebview==6.2.1
 pythonnet==3.2.1
 
 # Build-time and test-only, still pinned: build-windows.ps1 installs this file.
-pyinstaller==6.16.0
+pyinstaller==6.22.3
 pytest==9.2.0
